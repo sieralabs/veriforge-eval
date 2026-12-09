@@ -312,3 +312,73 @@ describe("cli args", () => {
     assert.throws(() => parseArgs(["--input"]));
   });
 });
+
+describe("review regressions", () => {
+  test("fenced block keeps a backtick line with trailing text inside a triple-backtick block", () => {
+    assert.equal(
+      markdownToHtml("```\n```ts\nconst x = 1;\n```\nAfter.\n"),
+      "<pre><code>```ts\nconst x = 1;\n</code></pre>\n<p>After.</p>\n",
+    );
+  });
+  test("four-backtick opener keeps a triple-backtick line and following code literal", () => {
+    assert.equal(
+      markdownToHtml("````\n```\n# literal\n````\nAfter\n"),
+      "<pre><code>```\n# literal\n</code></pre>\n<p>After</p>\n",
+    );
+  });
+  test("closing fence longer than the opener still closes", () => {
+    assert.equal(
+      markdownToHtml("```\ncode\n````\nAfter\n"),
+      "<pre><code>code\n</code></pre>\n<p>After</p>\n",
+    );
+  });
+  test("asterisks inside an inline code span do not close bold", () => {
+    assert.equal(
+      markdownToHtml("**a `**` b**\n"),
+      "<p><strong>a <code>**</code> b</strong></p>\n",
+    );
+    assert.equal(
+      markdownToHtml("**Use `**` here**\n"),
+      "<p><strong>Use <code>**</code> here</strong></p>\n",
+    );
+  });
+  test("italic containing nested bold keeps the bold intact", () => {
+    assert.equal(
+      markdownToHtml("*a **b** c*\n"),
+      "<p><em>a <strong>b</strong> c</em></p>\n",
+    );
+    assert.equal(
+      markdownToHtml("*read **this** first*\n"),
+      "<p><em>read <strong>this</strong> first</em></p>\n",
+    );
+  });
+  test("asterisk in a link destination does not close surrounding emphasis", () => {
+    assert.equal(
+      markdownToHtml("**a [x](https://e.com/*) b**\n"),
+      '<p><strong>a <a href="https://e.com/*">x</a> b</strong></p>\n',
+    );
+  });
+  test("link label with a code span containing a bracket", () => {
+    assert.equal(
+      markdownToHtml("[Use `arr[0]`](/docs)\n"),
+      '<p><a href="/docs">Use <code>arr[0]</code></a></p>\n',
+    );
+  });
+  test("link label with nested brackets", () => {
+    assert.equal(
+      markdownToHtml("[API [v2]](/docs)\n"),
+      '<p><a href="/docs">API [v2]</a></p>\n',
+    );
+  });
+  test("failed link attempts in a long whitespace-free run stay literal and finish quickly", () => {
+    const input = "[x](".repeat(5000);
+    const started = Date.now();
+    const html = markdownToHtml(input);
+    assert.ok(Date.now() - started < 5000, "conversion took too long");
+    assert.equal(html, `<p>${input}</p>\n`);
+  });
+  test("incomplete link still renders as literal text", () => {
+    assert.equal(markdownToHtml("[x](\n"), "<p>[x](</p>\n");
+    assert.equal(markdownToHtml("[x](https://e.com\n"), "<p>[x](https://e.com</p>\n");
+  });
+});

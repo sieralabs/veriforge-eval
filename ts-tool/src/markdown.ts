@@ -38,40 +38,154 @@ export function sanitizeUrl(url: string): string {
   return cleaned;
 }
 
-/** Find a closing delimiter that is not preceded by whitespace. */
+/**
+ * Find the end of an inline code span starting at text[start] === '`'.
+ * Returns the index just past the closing backtick run, or -1 when the
+ * span is unterminated. The run length must match the opener.
+ */
+function codeSpanEnd(text: string, start: number): number {
+  let openEnd = start;
+  while (openEnd < text.length && text[openEnd] === "`") {
+    openEnd++;
+  }
+  const runLen = openEnd - start;
+  let i = openEnd;
+  while (i < text.length) {
+    let j = i;
+    while (j < text.length && text[j] === "`") {
+      j++;
+    }
+    if (j - i === runLen) {
+      return j;
+    }
+    i = j > i ? j : i + 1;
+  }
+  return -1;
+}
+
+/**
+ * Find a closing emphasis delimiter that is not preceded by whitespace.
+ * Code spans and link destinations are skipped so asterisks inside them
+ * cannot close the surrounding emphasis, and asterisk runs that are part
+ * of a longer run are not mistaken for a shorter delimiter.
+ */
 function findClosingDelimiter(
   text: string,
   start: number,
   delimiter: string,
 ): number {
-  let idx = text.indexOf(delimiter, start);
-  while (idx !== -1) {
-    const before = idx > 0 ? text[idx - 1] : "";
-    if (before !== "" && !/\s/.test(before)) {
-      return idx;
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i] ?? "";
+    if (ch === "`") {
+      const end = codeSpanEnd(text, i);
+      i = end === -1 ? i + 1 : end;
+      continue;
     }
-    idx = text.indexOf(delimiter, idx + 1);
+    if (ch === "[") {
+      const linkEnd = linkDestinationEnd(text, i);
+      i = linkEnd === -1 ? i + 1 : linkEnd;
+      continue;
+    }
+    if (text.startsWith(delimiter, i)) {
+      // Reject matches that are part of a longer asterisk run: the char
+      // before must not be '*' and the char after the delimiter must not
+      // be '*' (this keeps ** from closing * and *** from closing **).
+      const before = i > 0 ? (text[i - 1] ?? "") : "";
+      const after = text[i + delimiter.length] ?? "";
+      if (
+        before !== "*" &&
+        after !== "*" &&
+        before !== "" &&
+        !/\s/.test(before)
+      ) {
+        return i;
+      }
+      i++;
+      continue;
+    }
+    i++;
   }
   return -1;
 }
 
-/** Parse a [text](url) link starting at text[start] === '['. */
-function parseLink(
+/**
+ * If a well-formed link destination `(url)` follows the bracket opened at
+ * text[start] === '[', return the index just past the closing ')'.
+ * Returns -1 when no such destination exists. Used to keep asterisks in
+ * a URL from closing surrounding emphasis while scanning.
+ */
+function linkDestinationEnd(text: string, start: number): number {
+  const bracketEnd = findBracketEnd(text, start);
+  if (bracketEnd === -1 || text[bracketEnd + 1] !== "(") {
+    return -1;
+  }
+  let depth = 0;
+  for (let i = bracketEnd + 1; i < text.length; i++) {
+    const ch = text[i] ?? "";
+    if (/\s/.test(ch)) {
+      return -1;
+    }
+    if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth === 0) {
+        return i + 1;
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * Find the ']' matching the '[' at text[start], tracking bracket depth
+ * and skipping inline code spans so brackets inside code do not count.
+ * Returns -1 when there is no matching bracket.
+ */
+function findBracketEnd(text: string, start: number): number {
+  let depth = 0;
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i] ?? "";
+    if (ch === "`") {
+      const end = codeSpanEnd(text, i);
+      i = end === -1 ? i + 1 : end;
+      continue;
+    }
+    if (ch === "[") {
+      depth++;
+    } else if (ch === "]") {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+    i++;
+  }
+  return -1;
+}
+
+/**
+ * Upper bound on a link destination scan. Ordinary URLs are far shorter;
+ * capping the scan keeps a failed "[x](" in a long whitespace-free run
+ * from rescanning the whole suffix (quadratic blow-up).
+ */
+const MAX_URL_SCAN = 2000;
+
+/**
+ * Find the end of the `(url)` destination opening at text[start] === '('.
+ * Returns { url, nextIndex } on success, or null when the destination is
+ * malformed (whitespace, unterminated or implausibly long). Parentheses
+ * inside the URL must balance (e.g. https://example.com/Foo_(bar)).
+ */
+function parseDestination(
   text: string,
   start: number,
-): { html: string; nextIndex: number } | null {
-  const bracketEnd = text.indexOf("]", start + 1);
-  if (bracketEnd === -1) {
-    return null;
-  }
-  if (text[bracketEnd + 1] !== "(") {
-    return null;
-  }
-  // Find the matching ')', honouring balanced parentheses in the URL
-  // (e.g. https://example.com/Foo_(bar)) and rejecting whitespace.
+): { url: string; nextIndex: number } | null {
   let depth = 0;
-  let parenEnd = -1;
-  for (let i = bracketEnd + 1; i < text.length; i++) {
+  const limit = Math.min(text.length, start + MAX_URL_SCAN);
+  for (let i = start; i < limit; i++) {
     const ch = text[i] ?? "";
     if (/\s/.test(ch)) {
       return null;
@@ -81,20 +195,34 @@ function parseLink(
     } else if (ch === ")") {
       depth--;
       if (depth === 0) {
-        parenEnd = i;
-        break;
+        return { url: text.slice(start + 1, i), nextIndex: i + 1 };
       }
     }
   }
-  if (parenEnd === -1) {
+  return null;
+}
+
+/** Parse a [text](url) link starting at text[start] === '['. */
+function parseLink(
+  text: string,
+  start: number,
+): { html: string; nextIndex: number } | null {
+  const bracketEnd = findBracketEnd(text, start);
+  if (bracketEnd === -1) {
+    return null;
+  }
+  if (text[bracketEnd + 1] !== "(") {
+    return null;
+  }
+  const dest = parseDestination(text, bracketEnd + 1);
+  if (!dest) {
     return null;
   }
   const linkText = text.slice(start + 1, bracketEnd);
-  const rawUrl = text.slice(bracketEnd + 2, parenEnd);
-  const href = escapeHtml(sanitizeUrl(rawUrl));
+  const href = escapeHtml(sanitizeUrl(dest.url));
   return {
     html: `<a href="${href}">${parseInline(linkText)}</a>`,
-    nextIndex: parenEnd + 1,
+    nextIndex: dest.nextIndex,
   };
 }
 
@@ -106,10 +234,17 @@ export function parseInline(text: string): string {
     const ch = text[i] ?? "";
 
     if (ch === "`") {
-      const end = text.indexOf("`", i + 1);
+      const end = codeSpanEnd(text, i);
+      // codeSpanEnd returns one past the closing run; content ends where
+      // the closing run begins (same run length as the opener).
       if (end !== -1) {
-        result += `<code>${escapeHtml(text.slice(i + 1, end))}</code>`;
-        i = end + 1;
+        let openEnd = i;
+        while (openEnd < text.length && text[openEnd] === "`") {
+          openEnd++;
+        }
+        const closeStart = end - (openEnd - i);
+        result += `<code>${escapeHtml(text.slice(openEnd, closeStart))}</code>`;
+        i = end;
       } else {
         result += escapeHtml(ch);
         i++;
@@ -148,17 +283,15 @@ export function parseInline(text: string): string {
           continue;
         }
       }
-      // *text* -> italic (single star, not part of a ** pair)
+      // *text* -> italic (single star, not part of a ** pair). The closer
+      // search rejects asterisk runs longer than one, so nested bold such
+      // as *a **b** c* keeps its inner ** for recursive parsing.
       if (!text.startsWith("**", i) && text[i + 1] !== undefined && text[i + 1] !== " " && text[i + 1] !== "*") {
         const end = findClosingDelimiter(text, i + 1, "*");
         if (end > i + 1) {
-          const inner = text.slice(i + 1, end);
-          // Avoid treating a leftover "**" fragment as italic closer.
-          if (!inner.includes("**")) {
-            result += `<em>${parseInline(inner)}</em>`;
-            i = end + 1;
-            continue;
-          }
+          result += `<em>${parseInline(text.slice(i + 1, end))}</em>`;
+          i = end + 1;
+          continue;
         }
       }
       result += escapeHtml(ch);
@@ -178,6 +311,33 @@ const ORDERED_RE = /^\s*(\d+)\.\s+(.*)$/;
 
 function isFence(line: string): boolean {
   return line.trim().startsWith("```");
+}
+
+/** Number of backticks in the leading run of a (possibly indented) fence line. */
+function fenceLength(line: string): number {
+  let i = 0;
+  while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+    i++;
+  }
+  let count = 0;
+  while (i + count < line.length && line[i + count] === "`") {
+    count++;
+  }
+  return count;
+}
+
+/**
+ * A closing fence needs a backtick run at least as long as the opener
+ * followed only by whitespace. Shorter runs and runs with trailing text
+ * (such as an info string) stay inside the fenced block as content.
+ */
+function isClosingFence(line: string, minLength: number): boolean {
+  const trimmed = line.trim();
+  let count = 0;
+  while (count < trimmed.length && trimmed[count] === "`") {
+    count++;
+  }
+  return count >= minLength && trimmed.slice(count).trim() === "";
 }
 
 function isBlockStart(line: string): boolean {
@@ -206,9 +366,13 @@ export function markdownToHtml(markdown: string): string {
 
     // Fenced code block
     if (isFence(line)) {
+      const openLen = fenceLength(line);
       i++; // skip opening fence (optional info string is ignored)
       const codeLines: string[] = [];
-      while (i < lines.length && !isFence(lines[i] ?? "")) {
+      while (
+        i < lines.length &&
+        !isClosingFence(lines[i] ?? "", openLen)
+      ) {
         codeLines.push(lines[i] ?? "");
         i++;
       }
