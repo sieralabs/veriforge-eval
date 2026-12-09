@@ -392,8 +392,8 @@ func TestMissingLevelSeparateFromLiteral(t *testing.T) {
 	if !strings.Contains(text, "(missing): 1") {
 		t.Errorf("output missing supplied (missing) level line:\n%s", text)
 	}
-	if !strings.Contains(text, "(no level supplied): 1") {
-		t.Errorf("output missing omitted-level line with explicit label:\n%s", text)
+	if !strings.Contains(text, "Missing level: 1") {
+		t.Errorf("output missing omitted-level line outside the supplied-level list:\n%s", text)
 	}
 	if strings.Count(text, "(missing): 1") != 1 {
 		t.Errorf("supplied (missing) label should appear exactly once:\n%s", text)
@@ -424,5 +424,33 @@ func TestSanitizeEscapesControlCharactersReversibly(t *testing.T) {
 	}
 	if got := sanitize("A\\B"); got != "A\\u005cB" {
 		t.Errorf("sanitize(literal backslash) = %q, want A\\u005cB form", got)
+	}
+}
+
+func TestMissingLevelSeparateFromNoLevelSuppliedLiteral(t *testing.T) {
+	input := strings.Join([]string{
+		`{"message":"no level"}`,
+		`{"level":"(no level supplied)","message":"literal"}`,
+	}, "\n")
+	s := mustAnalyze(t, input)
+	if s.MissingLevel != 1 {
+		t.Errorf("MissingLevel = %d, want 1", s.MissingLevel)
+	}
+	if got := s.LevelCounts["(no level supplied)"]; got != 1 {
+		t.Errorf("supplied (no level supplied) level = %d, want 1", got)
+	}
+	var out bytes.Buffer
+	if err := printSummary(&out, s, 5); err != nil {
+		t.Fatalf("printSummary error: %v", err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "  (no level supplied): 1") {
+		t.Errorf("output missing indented supplied-level line:\n%s", text)
+	}
+	if !strings.Contains(text, "Missing level: 1") {
+		t.Errorf("output missing unindented omitted-level line:\n%s", text)
+	}
+	if strings.Contains(text, "  Missing level:") {
+		t.Errorf("omitted-level line must be unindented, outside the supplied-level list:\n%s", text)
 	}
 }

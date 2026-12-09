@@ -232,11 +232,11 @@ func printSummary(w io.Writer, s Summary, top int) error {
 			return err
 		}
 	}
-	// The omitted-level count is reported after the supplied-level
-	// list under an explicit label, so it cannot be confused with a
-	// supplied level whose value happens to be "(missing)".
+	// The omitted-level count is reported outside the indented
+	// supplied-level list, so it cannot be confused with any
+	// supplied level value, whatever label that value may have.
 	if s.MissingLevel > 0 {
-		if err := write("  (no level supplied): %d\n", s.MissingLevel); err != nil {
+		if err := write("Missing level: %d\n", s.MissingLevel); err != nil {
 			return err
 		}
 	}
