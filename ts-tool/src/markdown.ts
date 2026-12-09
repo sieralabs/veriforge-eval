@@ -121,6 +121,11 @@ function codeSpanEnd(
     while (j < limit && text[j] === "`") {
       j++;
     }
+    if (j === limit && j < text.length && text[j] === "`") {
+      // The limit splits this backtick run: its true length is unknown,
+      // so it cannot be accepted as a closer. Exhaust the budget.
+      return CODE_SPAN_EXHAUSTED;
+    }
     if (j - i === runLen) {
       return j;
     }

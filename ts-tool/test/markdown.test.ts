@@ -508,3 +508,13 @@ describe("sixth review regressions", () => {
     assert.ok(html.includes("<code>](/u)"));
   });
 });
+
+describe("seventh review regressions", () => {
+  test("backtick run truncated by the scan limit is not accepted as a closer", () => {
+    const input = "[" + "`" + "x".repeat(1997) + "``";
+    const html = parseInline(input);
+    assert.ok(!html.includes("<code>"), "truncated run must not produce a code element");
+    assert.equal(parseInline("`x``"), "`x``");
+    assert.equal(parseInline("`x`"), "<code>x</code>");
+  });
+});
