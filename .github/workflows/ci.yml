@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Go build/vet/test
+        if: hashFiles('go-tool/go.mod') != ''
+        run: |
+          cd go-tool
+          gofmt -l .
+          go vet ./...
+          go build ./...
+          go test ./...
+
+      - name: Python compile/test
+        if: hashFiles('py-tool/**/*.py') != ''
+        run: |
+          python3 -m compileall py-tool
+          python3 -m unittest discover -s py-tool -v
+
+      - name: TypeScript typecheck/test
+        if: hashFiles('ts-tool/package.json') != ''
+        run: |
+          cd ts-tool
+          npm ci
+          npx tsc --noEmit
+          npm test --if-present
