@@ -1,0 +1,256 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func mustAnalyze(t *testing.T, input string) Summary {
+	t.Helper()
+	summary, err := analyze(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("analyze returned unexpected error: %v", err)
+	}
+	return summary
+}
+
+func TestValidLinesCountedByLevel(t *testing.T) {
+	input := strings.Join([]string{
+		`{"timestamp":"2026-01-01T00:00:00Z","level":"INFO","message":"started"}`,
+		`{"timestamp":"2026-01-01T00:00:01Z","level":"INFO","message":"started"}`,
+		`{"timestamp":"2026-01-01T00:00:02Z","level":"WARN","message":"slow"}`,
+		`{"timestamp":"2026-01-01T00:00:03Z","level":"ERROR","message":"failed"}`,
+		`{"timestamp":"2026-01-01T00:00:04Z","level":"DEBUG","message":"trace"}`,
+		`{"timestamp":"2026-01-01T00:00:05Z","level":"TRACE","message":"span"}`,
+		`{"timestamp":"2026-01-01T00:00:06Z","level":"INFO","message":"extra","extra":{"x":1}}`,
+		"",
+	}, "\n")
+	s := mustAnalyze(t, input)
+	wantLevels := map[string]int{"INFO": 3, "WARN": 1, "ERROR": 1, "DEBUG": 1, "TRACE": 1}
+	if len(s.LevelCounts) != len(wantLevels) {
+		t.Fatalf("LevelCounts = %v, want %v", s.LevelCounts, wantLevels)
+	}
+	for level, want := range wantLevels {
+		if got := s.LevelCounts[level]; got != want {
+			t.Errorf("level %q = %d, want %d", level, got, want)
+		}
+	}
+	if s.TotalLines != 7 || s.ValidLines != 7 || s.Malformed != 0 {
+		t.Errorf("total=%d valid=%d malformed=%d, want 7/7/0", s.TotalLines, s.ValidLines, s.Malformed)
+	}
+	if s.ErrorCount != 1 {
+		t.Errorf("ErrorCount = %d, want 1", s.ErrorCount)
+	}
+}
+
+func TestMalformedLinesCountedAsAnomalies(t *testing.T) {
+	input := strings.Join([]string{
+		`{"level":"INFO","message":"ok"}`,
+		`not json`,
+		`{"level":"INFO","message":}`,
+		`{"level":123,"message":"wrong type"}`,
+		`null`,
+		`["not","an","object"]`,
+		`42`,
+		``,
+		`   `,
+	}, "\n")
+	s := mustAnalyze(t, input)
+	if s.Malformed != 6 {
+		t.Errorf("Malformed = %d, want 6", s.Malformed)
+	}
+	if s.TotalLines != 7 || s.ValidLines != 1 {
+		t.Errorf("total=%d valid=%d, want 7/1", s.TotalLines, s.ValidLines)
+	}
+	if s.LevelCounts["INFO"] != 1 {
+		t.Errorf("INFO = %d, want 1", s.LevelCounts["INFO"])
+	}
+}
+
+func TestTopNMessages(t *testing.T) {
+	var lines []string
+	add := func(msg string, n int) {
+		for range n {
+			lines = append(lines, `{"level":"INFO","message":"`+msg+`"}`)
+		}
+	}
+	add("alpha", 3)
+	add("beta", 2)
+	add("gamma", 2)
+	add("delta", 1)
+
+	s := mustAnalyze(t, strings.Join(lines, "\n"))
+
+	top2 := s.TopMessages(2)
+	if len(top2) != 2 {
+		t.Fatalf("TopMessages(2) len = %d, want 2: %+v", len(top2), top2)
+	}
+	if top2[0] != (MessageCount{Message: "alpha", Count: 3}) {
+		t.Errorf("top2[0] = %+v, want alpha/3", top2[0])
+	}
+	// beta and gamma tie at 2; alphabetical order breaks the tie.
+	if top2[1] != (MessageCount{Message: "beta", Count: 2}) {
+		t.Errorf("top2[1] = %+v, want beta/2", top2[1])
+	}
+
+	all := s.TopMessages(10)
+	wantAll := []MessageCount{
+		{Message: "alpha", Count: 3},
+		{Message: "beta", Count: 2},
+		{Message: "gamma", Count: 2},
+		{Message: "delta", Count: 1},
+	}
+	if len(all) != len(wantAll) {
+		t.Fatalf("TopMessages(10) = %+v, want %+v", all, wantAll)
+	}
+	for i := range wantAll {
+		if all[i] != wantAll[i] {
+			t.Errorf("all[%d] = %+v, want %+v", i, all[i], wantAll[i])
+		}
+	}
+	if got := s.TopMessages(0); len(got) != 0 {
+		t.Errorf("TopMessages(0) = %+v, want empty", got)
+	}
+	if got := s.TopMessages(-1); len(got) != 0 {
+		t.Errorf("TopMessages(-1) = %+v, want empty", got)
+	}
+}
+
+func TestPanicFatalFlagging(t *testing.T) {
+	input := strings.Join([]string{
+		`{"level":"ERROR","message":"panic: nil pointer"}`,
+		`{"level":"FATAL","message":"Fatal error occurred"}`,
+		`{"level":"INFO","message":"recovered after PANIC"}`,
+		`{"level":"INFO","message":"all good"}`,
+		`{"level":"INFO","message":"a fatalistic approach"}`,
+	}, "\n")
+	s := mustAnalyze(t, input)
+	// panic (any case) or fatal (any case) substring matches.
+	if s.PanicFatalCount != 4 {
+		t.Errorf("PanicFatalCount = %d, want 4", s.PanicFatalCount)
+	}
+	if s.ErrorCount != 1 {
+		t.Errorf("ErrorCount = %d, want 1 (only level exactly ERROR case-insensitively)", s.ErrorCount)
+	}
+	if s.LevelCounts["FATAL"] != 1 {
+		t.Errorf("FATAL level count = %d, want 1", s.LevelCounts["FATAL"])
+	}
+}
+
+func TestMissingLevelAndErrorCase(t *testing.T) {
+	input := strings.Join([]string{
+		`{"message":"no level here"}`,
+		`{"level":" error ","message":"lowercase with spaces"}`,
+		`{"level":"error","message":"lowercase"}`,
+	}, "\n")
+	s := mustAnalyze(t, input)
+	if s.LevelCounts["(missing)"] != 1 {
+		t.Errorf("(missing) level = %d, want 1; counts=%v", s.LevelCounts["(missing)"], s.LevelCounts)
+	}
+	// ERROR counting is case-insensitive and trims whitespace.
+	if s.ErrorCount != 2 {
+		t.Errorf("ErrorCount = %d, want 2", s.ErrorCount)
+	}
+}
+
+func TestEmptyInput(t *testing.T) {
+	s := mustAnalyze(t, "")
+	if s.TotalLines != 0 || s.ValidLines != 0 || s.Malformed != 0 {
+		t.Errorf("empty input: total=%d valid=%d malformed=%d, want 0/0/0", s.TotalLines, s.ValidLines, s.Malformed)
+	}
+	if len(s.TopMessages(5)) != 0 {
+		t.Errorf("TopMessages on empty input = %+v, want empty", s.TopMessages(5))
+	}
+}
+
+func TestNoTrailingNewline(t *testing.T) {
+	s := mustAnalyze(t, `{"level":"WARN","message":"last line"}`)
+	if s.TotalLines != 1 || s.LevelCounts["WARN"] != 1 {
+		t.Errorf("total=%d WARN=%d, want 1/1", s.TotalLines, s.LevelCounts["WARN"])
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
+
+func TestAnalyzeReadError(t *testing.T) {
+	_, err := analyze(failingReader{})
+	if err == nil {
+		t.Fatal("analyze with failing reader returned nil error, want non-nil")
+	}
+}
+
+func TestRunUnreadableFileExitsNonZero(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--file", filepath.Join(t.TempDir(), "does-not-exist.log")}, strings.NewReader(""), &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("run with unreadable file returned 0, want non-zero (stdout=%q stderr=%q)", stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "cannot read file") {
+		t.Errorf("stderr = %q, want it to mention cannot read file", stderr.String())
+	}
+}
+
+func TestRunStdinAndFileAndOutput(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	input := `{"level":"INFO","message":"hello"}` + "\n" + `bad json` + "\n" + `{"level":"ERROR","message":"panic now"}` + "\n"
+	code := run(nil, strings.NewReader(input), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run(stdin) code = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"Total lines: 3",
+		"Levels:",
+		"INFO: 1",
+		"ERROR: 1",
+		"Top 5 messages:",
+		"Anomalies:",
+		"malformed JSON: 1",
+		"ERROR entries: 1",
+		"panic/fatal messages: 1",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q\nfull output:\n%s", want, out)
+		}
+	}
+
+	// --file path and --top override.
+	path := filepath.Join(t.TempDir(), "input.log")
+	if err := os.WriteFile(path, []byte(input), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"--file", path, "--top", "1"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run(--file) code = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Top 1 messages:") {
+		t.Errorf("output missing Top 1 header:\n%s", stdout.String())
+	}
+}
+
+func TestRunNegativeTopExitsNonZero(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--top", "-1"}, strings.NewReader(""), &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("run with --top -1 returned 0, want non-zero")
+	}
+}
+
+func TestRunUnexpectedArgumentExitsNonZero(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"bogus-positional"}, strings.NewReader(""), &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("run with unexpected positional arg returned 0, want non-zero")
+	}
+}
+
+var _ io.Reader = failingReader{}
