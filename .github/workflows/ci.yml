@@ -47,5 +47,5 @@ jobs:
         run: |
           cd ts-tool
           npm ci
-          npx tsc --noEmit
+          npm run build
           npm test --if-present
