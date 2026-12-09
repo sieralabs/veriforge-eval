@@ -9,7 +9,10 @@ Validation is strict and happens fully before any output is written:
 * the file must contain a header row;
 * every header name must be non-empty (a name that is empty or only
   whitespace is rejected) and unique;
-* every data row must have exactly as many fields as the header row.
+* every data row must have exactly as many fields as the header row;
+* malformed CSV (for example an unclosed quoted field or a field
+  over the parser size limit) is rejected instead of being silently
+  accepted.
 
 On any validation failure a clear error naming the row number and the
 problem is printed to stderr and the process exits non-zero. Output is
@@ -39,8 +42,8 @@ def read_records(input_path):
         OSError: if the file cannot be read.
     """
     records = []
-    with open(input_path, newline="", encoding="utf-8") as csv_file:
-        reader = csv.reader(csv_file)
+    with open(input_path, newline="", encoding="utf-8-sig") as csv_file:
+        reader = csv.reader(csv_file, strict=True)
 
         try:
             headers = next(reader)
@@ -48,11 +51,17 @@ def read_records(input_path):
             raise ValidationError(
                 "row 1: missing header row (file is empty)"
             ) from None
+        except csv.Error as exc:
+            raise ValidationError(
+                f"row {reader.line_num or 1}: {exc}"
+            ) from None
 
         # reader.line_num is the physical line just read, so error
         # messages point at the correct line even when an earlier
         # quoted field spans multiple lines.
         header_row = reader.line_num or 1
+        if not headers:
+            raise ValidationError(f"row {header_row}: missing header row")
 
         seen = set()
         for index, header in enumerate(headers, start=1):
@@ -67,14 +76,19 @@ def read_records(input_path):
             seen.add(header)
 
         expected = len(headers)
-        for row in reader:
-            row_number = reader.line_num
-            if len(row) != expected:
-                raise ValidationError(
-                    f"row {row_number}: expected {expected} fields, "
-                    f"found {len(row)}"
-                )
-            records.append(dict(zip(headers, row)))
+        try:
+            for row in reader:
+                row_number = reader.line_num
+                if len(row) != expected:
+                    raise ValidationError(
+                        f"row {row_number}: expected {expected} fields, "
+                        f"found {len(row)}"
+                    )
+                records.append(dict(zip(headers, row)))
+        except csv.Error as exc:
+            raise ValidationError(
+                f"row {reader.line_num}: {exc}"
+            ) from None
 
     return records
 

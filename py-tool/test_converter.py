@@ -73,6 +73,20 @@ class ValidConversionTests(ConverterTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.read_output(), [])
 
+    def test_utf8_bom_is_stripped_from_first_header(self):
+        with open(self.input_path, "wb") as f:
+            f.write(b"\xef\xbb\xbfname,age\nAlice,30\n")
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_output(), [{"name": "Alice", "age": "30"}])
+
+    def test_utf8_bom_before_quoted_header_with_comma(self):
+        with open(self.input_path, "wb") as f:
+            f.write(b'\xef\xbb\xbf"a,b",c\n1,2\n')
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_output(), [{"a,b": "1", "c": "2"}])
+
 
 class ValidationTests(ConverterTestCase):
     def assert_rejected(self, csv_text, expected_fragments):
@@ -115,6 +129,29 @@ class ValidationTests(ConverterTestCase):
 
     def test_empty_file_rejected(self):
         self.assert_rejected("", ["row 1", "missing header row"])
+
+    def test_blank_line_only_file_rejected(self):
+        # A single blank line parses as a zero-field header, which must
+        # be rejected as a missing header rather than producing [].
+        self.assert_rejected("\n", ["row 1", "missing header row"])
+
+    def test_unclosed_quote_rejected(self):
+        # strict parsing: the unclosed quoted field must not silently
+        # swallow the following row into one record.
+        self.assert_rejected(
+            'id,comment\n1,"hello\n2,world\n',
+            ["row 3", "unexpected end of data"],
+        )
+
+    def test_oversized_field_is_row_qualified_error(self):
+        # Exceeds the csv parser field-size limit; must surface as a
+        # clean row-qualified validation error, not a traceback.
+        self.write_input("name\n" + "x" * 131073 + "\n")
+        result = self.run_cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("row 2", result.stderr)
+        self.assertIn("field larger than field limit", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
 
 class NoPartialOutputTests(ConverterTestCase):
