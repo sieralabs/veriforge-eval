@@ -504,3 +504,54 @@ func TestRunUnexpectedArgumentWithControlTextEscapesDiagnostic(t *testing.T) {
 		t.Errorf("stderr missing unexpected-arguments diagnostic: %q", text)
 	}
 }
+
+func TestInvalidSurroundingWhitespaceIsMalformed(t *testing.T) {
+	// Vertical tab and U+00A0 are not JSON whitespace, so lines
+	// surrounded by them must be malformed rather than trimmed
+	// into valid entries. Ordinary spaces, tabs, and CRLF still work.
+	input := "\v{\"level\":\"ERROR\",\"message\":\"x\"}\n" +
+		"\u00a0{\"level\":\"ERROR\",\"message\":\"y\"}\n" +
+		"  {\"level\":\"INFO\",\"message\":\"ok\"}  \r\n" +
+		"\t{\"level\":\"WARN\",\"message\":\"ok2\"}\n"
+	s := mustAnalyze(t, input)
+	if s.Malformed != 2 || s.ValidLines != 2 {
+		t.Errorf("malformed=%d valid=%d, want 2/2", s.Malformed, s.ValidLines)
+	}
+	if s.ErrorCount != 0 {
+		t.Errorf("ErrorCount = %d, want 0 (VT/NBSP lines are malformed)", s.ErrorCount)
+	}
+	if s.LevelCounts["INFO"] != 1 || s.LevelCounts["WARN"] != 1 {
+		t.Errorf("levels=%v, want INFO=1 WARN=1", s.LevelCounts)
+	}
+}
+
+func TestRunBadFlagWithControlTextEscapesDiagnostic(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--bogus\nFAKE: 999\x1b[31m"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("run with bad control flag code = %d, want 2 (stderr=%q)", code, stderr.String())
+	}
+	text := stderr.String()
+	if strings.Contains(text, "\nFAKE: 999") {
+		t.Errorf("stderr contains unescaped newline from flag token: %q", text)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "FAKE:") {
+			t.Errorf("stderr has standalone forged line %q in %q", line, text)
+		}
+	}
+	if strings.Contains(text, "\x1b[") {
+		t.Errorf("stderr contains raw escape sequence from flag token: %q", text)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"--help"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("run(--help) code = %d, want 0", code)
+	}
+	if !strings.Contains(stderr.String(), "Usage of loganalyzer:") {
+		t.Errorf("help output missing usage on stderr: %q", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "\\u000aUsage") {
+		t.Errorf("help output must not be escaped onto one line: %q", stderr.String())
+	}
+}

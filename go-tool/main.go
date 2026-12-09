@@ -30,6 +30,15 @@ type LogEntry struct {
 	HasMessage bool
 }
 
+// trimJSONSpace removes only JSON whitespace (space, tab, CR, LF per
+// RFC 8259) from both ends of s. Other Unicode spaces such as
+// U+00A0 or a vertical tab are preserved so that JSON validation
+// rejects lines surrounded by them instead of silently accepting
+// them after strings.TrimSpace.
+func trimJSONSpace(s string) string {
+	return strings.Trim(s, " \t\r\n")
+}
+
 // parseEntry parses one line as a JSON object. It returns ok=false
 // when the line is malformed: not a JSON object, invalid JSON, or a
 // known field (exact key "timestamp", "level", or "message") present
@@ -38,7 +47,7 @@ type LogEntry struct {
 // keys match exactly, unlike struct decoding which is
 // case-insensitive for field names.
 func parseEntry(line string) (LogEntry, bool) {
-	trimmed := strings.TrimSpace(line)
+	trimmed := trimJSONSpace(line)
 	if !strings.HasPrefix(trimmed, "{") {
 		return LogEntry{}, false
 	}
@@ -117,7 +126,7 @@ func analyze(r io.Reader) (Summary, error) {
 	reader := bufio.NewReader(r)
 	for {
 		line, err := reader.ReadString('\n')
-		trimmed := strings.TrimSpace(line)
+		trimmed := trimJSONSpace(line)
 		if trimmed != "" {
 			summary.TotalLines++
 			processLine(trimmed, &summary)
@@ -280,13 +289,21 @@ func unwrapCause(err error) error {
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("loganalyzer", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	// Capture parser output instead of writing it straight to
+	// stderr: on a parse error the raw flag token may contain
+	// newlines or escape sequences, which are escaped below before
+	// anything reaches the terminal. Help output is fixed text and
+	// is forwarded unchanged.
+	var parseOutput bytes.Buffer
+	fs.SetOutput(&parseOutput)
 	file := fs.String("file", "", "path to JSON log file (reads stdin when omitted)")
 	top := fs.Int("top", 5, "number of most frequent messages to show")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			_, _ = parseOutput.WriteTo(stderr)
 			return 0
 		}
+		fmt.Fprintf(stderr, "error: %s\n", sanitize(strings.TrimRight(parseOutput.String(), "\r\n")))
 		return 2
 	}
 	if *top < 0 {
