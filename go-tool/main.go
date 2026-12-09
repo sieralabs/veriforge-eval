@@ -80,8 +80,12 @@ func parseEntry(line string) (LogEntry, bool) {
 	return entry, true
 }
 
-// Summary holds the aggregated counts produced by analyze.
+// Summary holds the aggregated counts produced by analyze. Levels
+// are keyed by their exact supplied value; an omitted level is
+// counted separately in MissingLevel so that it cannot be confused
+// with a supplied level value such as "(missing)".
 type Summary struct {
+	MissingLevel    int
 	LevelCounts     map[string]int
 	MessageCounts   map[string]int
 	TotalLines      int
@@ -136,15 +140,15 @@ func processLine(line string, summary *Summary) {
 	}
 	summary.ValidLines++
 
-	// Count each distinct level value under its own name. An
-	// omitted level counts as "(missing)"; an explicit empty level
-	// is counted under the empty string. The ERROR anomaly check
-	// trims whitespace and ignores case.
-	levelKey := "(missing)"
+	// Count each distinct level value under its own name exactly
+	// as supplied (including an explicit empty string); an omitted
+	// level increments MissingLevel instead. The ERROR anomaly
+	// check trims whitespace and ignores case.
 	if entry.HasLevel {
-		levelKey = entry.Level
+		summary.LevelCounts[entry.Level]++
+	} else {
+		summary.MissingLevel++
 	}
-	summary.LevelCounts[levelKey]++
 	if strings.EqualFold(strings.TrimSpace(entry.Level), "ERROR") {
 		summary.ErrorCount++
 	}
@@ -181,17 +185,22 @@ func (s Summary) TopMessages(n int) []MessageCount {
 	return counts
 }
 
-// sanitize returns s with control characters (including newlines,
-// carriage returns, and escape sequences) replaced by the Unicode
-// replacement character, so a level value from untrusted input cannot
-// forge additional lines or hide counts in the terminal report.
+// sanitize escapes control characters in s reversibly (for example
+// a newline becomes the two characters \\n and U+0001 becomes
+// \\u0001), so a level value from untrusted input cannot forge
+// additional lines in the terminal report and distinct level values
+// remain distinguishable when printed.
 func sanitize(s string) string {
-	return strings.Map(func(r rune) rune {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
 		if unicode.IsControl(r) {
-			return unicode.ReplacementChar
+			fmt.Fprintf(&b, "\\u%04x", r)
+		} else {
+			b.WriteRune(r)
 		}
-		return r
-	}, s)
+	}
+	return b.String()
 }
 
 func printSummary(w io.Writer, s Summary, top int) error {
@@ -218,6 +227,11 @@ func printSummary(w io.Writer, s Summary, top int) error {
 	sort.Strings(levels)
 	for _, level := range levels {
 		if err := write("  %s: %d\n", sanitize(level), s.LevelCounts[level]); err != nil {
+			return err
+		}
+	}
+	if s.MissingLevel > 0 {
+		if err := write("  %s: %d\n", "(missing)", s.MissingLevel); err != nil {
 			return err
 		}
 	}
@@ -291,5 +305,5 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stdout))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }

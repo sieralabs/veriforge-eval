@@ -22,8 +22,8 @@ Flags:
 The summary reports:
 
 1. Count of lines by level (each distinct level value counted under its
-   own name, exactly as supplied; lines without a level are counted as
-   `(missing)`).
+   own name, exactly as supplied; lines without a level are shown
+   separately as `(missing)`).
 2. The top N most frequent message strings.
 3. Anomalies: malformed JSON lines, ERROR-level entries, and lines whose
    message contains `panic` or `fatal` (case-insensitive).

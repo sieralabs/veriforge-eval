@@ -151,8 +151,11 @@ func TestMissingLevelAndErrorCase(t *testing.T) {
 		`{"level":"error","message":"lowercase"}`,
 	}, "\n")
 	s := mustAnalyze(t, input)
-	if s.LevelCounts["(missing)"] != 1 {
-		t.Errorf("(missing) level = %d, want 1; counts=%v", s.LevelCounts["(missing)"], s.LevelCounts)
+	if s.MissingLevel != 1 {
+		t.Errorf("MissingLevel = %d, want 1", s.MissingLevel)
+	}
+	if _, present := s.LevelCounts["(missing)"]; present {
+		t.Errorf("supplied-level counts must not contain a (missing) key: %v", s.LevelCounts)
 	}
 	// ERROR counting is case-insensitive and trims whitespace.
 	if s.LevelCounts[" error "] != 1 {
@@ -289,8 +292,8 @@ func TestCaseVariantKeysAreExtraFields(t *testing.T) {
 	if s.Malformed != 0 || s.ValidLines != 3 {
 		t.Fatalf("malformed=%d valid=%d, want 0/3", s.Malformed, s.ValidLines)
 	}
-	if s.LevelCounts["INFO"] != 2 || s.LevelCounts["(missing)"] != 1 {
-		t.Errorf("levels=%v, want INFO=2 (missing)=1", s.LevelCounts)
+	if s.LevelCounts["INFO"] != 2 || s.MissingLevel != 1 {
+		t.Errorf("levels=%v missing=%d, want INFO=2 missing=1", s.LevelCounts, s.MissingLevel)
 	}
 	if s.ErrorCount != 0 {
 		t.Errorf("ErrorCount = %d, want 0", s.ErrorCount)
@@ -363,5 +366,41 @@ func TestLevelControlCharactersSanitized(t *testing.T) {
 	}
 	if !strings.Contains(text, "INFO") || !strings.Contains(text, "FAKE") {
 		t.Errorf("output should still show the sanitized level:\n%q", text)
+	}
+}
+
+func TestMissingLevelSeparateFromLiteral(t *testing.T) {
+	input := strings.Join([]string{
+		`{"message":"no level"}`,
+		`{"level":"(missing)","message":"literal"}`,
+	}, "\n")
+	s := mustAnalyze(t, input)
+	if s.MissingLevel != 1 {
+		t.Errorf("MissingLevel = %d, want 1", s.MissingLevel)
+	}
+	if got := s.LevelCounts["(missing)"]; got != 1 {
+		t.Errorf("supplied (missing) level = %d, want 1; counts=%v", got, s.LevelCounts)
+	}
+	var out bytes.Buffer
+	if err := printSummary(&out, s, 5); err != nil {
+		t.Fatalf("printSummary error: %v", err)
+	}
+	if count := strings.Count(out.String(), "(missing): 1"); count != 2 {
+		t.Errorf("output should show both (missing) counts separately, got %d occurrences:\n%s", count, out.String())
+	}
+}
+
+func TestSanitizeEscapesControlCharactersReversibly(t *testing.T) {
+	if got, want := sanitize("INFO\n"), "INFO\\u000a"; got != want {
+		t.Errorf("sanitize(INFO-newline) = %q, want %q", got, want)
+	}
+	if got, want := sanitize("INFO\x01"), "INFO\\u0001"; got != want {
+		t.Errorf("sanitize(INFO-SOH) = %q, want %q", got, want)
+	}
+	if sanitize("INFO\n") == sanitize("INFO\x01") {
+		t.Error("distinct control characters must sanitize to distinct strings")
+	}
+	if got := sanitize("INFO\tA"); got != "INFO\\u0009A" {
+		t.Errorf("sanitize(tab) = %q, want escaped form, got %q", got, got)
 	}
 }
