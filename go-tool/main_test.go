@@ -146,6 +146,8 @@ func TestMissingLevelAndErrorCase(t *testing.T) {
 	input := strings.Join([]string{
 		`{"message":"no level here"}`,
 		`{"level":" error ","message":"lowercase with spaces"}`,
+		`{"level":"ERROR","message":"upper"}`,
+		`{"level":"","message":"empty level"}`,
 		`{"level":"error","message":"lowercase"}`,
 	}, "\n")
 	s := mustAnalyze(t, input)
@@ -153,8 +155,14 @@ func TestMissingLevelAndErrorCase(t *testing.T) {
 		t.Errorf("(missing) level = %d, want 1; counts=%v", s.LevelCounts["(missing)"], s.LevelCounts)
 	}
 	// ERROR counting is case-insensitive and trims whitespace.
-	if s.ErrorCount != 2 {
-		t.Errorf("ErrorCount = %d, want 2", s.ErrorCount)
+	if s.LevelCounts[" error "] != 1 {
+		t.Errorf("distinct level \" error \" = %d, want 1; counts=%v", s.LevelCounts[" error "], s.LevelCounts)
+	}
+	if s.LevelCounts[""] != 1 {
+		t.Errorf("empty level = %d, want 1; counts=%v", s.LevelCounts[""], s.LevelCounts)
+	}
+	if s.ErrorCount != 3 {
+		t.Errorf("ErrorCount = %d, want 3", s.ErrorCount)
 	}
 }
 
@@ -254,3 +262,106 @@ func TestRunUnexpectedArgumentExitsNonZero(t *testing.T) {
 }
 
 var _ io.Reader = failingReader{}
+
+func TestNullKnownFieldsAreMalformed(t *testing.T) {
+	input := strings.Join([]string{
+		`{"level":null,"message":"ok"}`,
+		`{"level":"ERROR","message":null}`,
+		`{"timestamp":null,"level":"INFO","message":"ok"}`,
+		`{"level":"INFO","message":"ok"}`,
+	}, "\n")
+	s := mustAnalyze(t, input)
+	if s.Malformed != 3 || s.ValidLines != 1 {
+		t.Errorf("malformed=%d valid=%d, want 3/1", s.Malformed, s.ValidLines)
+	}
+	if s.ErrorCount != 0 {
+		t.Errorf("ErrorCount = %d, want 0 (null-message ERROR line is malformed)", s.ErrorCount)
+	}
+}
+
+func TestCaseVariantKeysAreExtraFields(t *testing.T) {
+	input := strings.Join([]string{
+		`{"level":"INFO","Level":"ERROR","message":"a"}`,
+		`{"level":"INFO","Level":1,"message":"b"}`,
+		`{"Level":"ERROR","message":"c"}`,
+	}, "\n")
+	s := mustAnalyze(t, input)
+	if s.Malformed != 0 || s.ValidLines != 3 {
+		t.Fatalf("malformed=%d valid=%d, want 0/3", s.Malformed, s.ValidLines)
+	}
+	if s.LevelCounts["INFO"] != 2 || s.LevelCounts["(missing)"] != 1 {
+		t.Errorf("levels=%v, want INFO=2 (missing)=1", s.LevelCounts)
+	}
+	if s.ErrorCount != 0 {
+		t.Errorf("ErrorCount = %d, want 0", s.ErrorCount)
+	}
+}
+
+func TestEmptyMessageCountedWhenPresent(t *testing.T) {
+	input := strings.Join([]string{
+		`{"level":"INFO","message":""}`,
+		`{"level":"INFO","message":""}`,
+		`{"level":"INFO","message":"started"}`,
+		`{"level":"INFO"}`,
+	}, "\n")
+	s := mustAnalyze(t, input)
+	top := s.TopMessages(1)
+	if len(top) != 1 || top[0] != (MessageCount{Message: "", Count: 2}) {
+		t.Fatalf("TopMessages(1) = %+v, want empty string with count 2", top)
+	}
+	if got := s.MessageCounts["started"]; got != 1 {
+		t.Errorf("started count = %d, want 1", got)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestRunWriteErrorExitsNonZero(t *testing.T) {
+	var stderr bytes.Buffer
+	code := run(nil, strings.NewReader(`{"level":"INFO","message":"hi"}`+"\n"), failingWriter{}, &stderr)
+	if code == 0 {
+		t.Fatalf("run with failing stdout returned 0, want non-zero (stderr=%q)", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "writing summary") {
+		t.Errorf("stderr = %q, want writing summary error", stderr.String())
+	}
+}
+
+func TestRunHelpExitsZero(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	for _, arg := range []string{"--help", "-h"} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{arg}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+			t.Errorf("run(%s) code = %d, want 0 (stderr=%q)", arg, code, stderr.String())
+		}
+	}
+}
+
+func TestLevelControlCharactersSanitized(t *testing.T) {
+	var out bytes.Buffer
+	s := Summary{
+		LevelCounts:   map[string]int{"INFO\nFAKE: 999": 1},
+		MessageCounts: map[string]int{},
+		TotalLines:    1,
+		ValidLines:    1,
+	}
+	if err := printSummary(&out, s, 5); err != nil {
+		t.Fatalf("printSummary error: %v", err)
+	}
+	text := out.String()
+	if strings.Contains(text, "\nFAKE: 999") {
+		t.Errorf("output contains forged line:\n%q", text)
+	}
+	// The newline must be replaced, so the fake line is not on its own line.
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "FAKE:") {
+			t.Errorf("output has a standalone forged line %q in:\n%q", line, text)
+		}
+	}
+	if !strings.Contains(text, "INFO") || !strings.Contains(text, "FAKE") {
+		t.Errorf("output should still show the sanitized level:\n%q", text)
+	}
+}

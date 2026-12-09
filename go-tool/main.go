@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,13 +13,71 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // LogEntry is one JSON log line. Extra fields in the input are ignored.
+// Field presence is tracked so that an omitted field can be told apart
+// from an explicitly supplied empty string, and so that null values
+// (which encoding/json silently accepts for strings) are rejected.
+// Only the exact lowercase keys are recognized; other keys, including
+// case variants such as "Level", are treated as extra fields.
 type LogEntry struct {
-	Timestamp string `json:"timestamp"`
-	Level     string `json:"level"`
-	Message   string `json:"message"`
+	Timestamp  string
+	Level      string
+	Message    string
+	HasLevel   bool
+	HasMessage bool
+}
+
+// parseEntry parses one line as a JSON object. It returns ok=false
+// when the line is malformed: not a JSON object, invalid JSON, or a
+// known field (exact key "timestamp", "level", or "message") present
+// with a non-string value including null. Extra fields of any type,
+// including case variants such as "Level", are ignored because map
+// keys match exactly, unlike struct decoding which is
+// case-insensitive for field names.
+func parseEntry(line string) (LogEntry, bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "{") {
+		return LogEntry{}, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &fields); err != nil {
+		return LogEntry{}, false
+	}
+	if fields == nil {
+		return LogEntry{}, false
+	}
+	var entry LogEntry
+	for _, key := range []string{"timestamp", "level", "message"} {
+		raw, present := fields[key]
+		if !present {
+			continue
+		}
+		// A present known field must be a JSON string: reject null
+		// explicitly (decoding null into a string is a silent
+		// no-op), and let Unmarshal reject numbers, booleans,
+		// objects, and arrays.
+		if string(bytes.TrimSpace(raw)) == "null" {
+			return LogEntry{}, false
+		}
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return LogEntry{}, false
+		}
+		switch key {
+		case "timestamp":
+			entry.Timestamp = value
+		case "level":
+			entry.Level = value
+			entry.HasLevel = true
+		case "message":
+			entry.Message = value
+			entry.HasMessage = true
+		}
+	}
+	return entry, true
 }
 
 // Summary holds the aggregated counts produced by analyze.
@@ -40,9 +99,9 @@ type MessageCount struct {
 
 // analyze reads non-empty lines from r, parses each as a JSON log
 // object, and aggregates the summary. Malformed lines (invalid JSON,
-// JSON values that are not objects, or fields with the wrong type) are
-// counted rather than returned as errors. An error is returned only
-// when reading from r itself fails.
+// JSON values that are not objects, or known fields with the wrong
+// type including null) are counted rather than returned as errors.
+// An error is returned only when reading from r itself fails.
 func analyze(r io.Reader) (Summary, error) {
 	summary := Summary{
 		LevelCounts:   make(map[string]int),
@@ -70,31 +129,27 @@ func analyze(r io.Reader) (Summary, error) {
 }
 
 func processLine(line string, summary *Summary) {
-	// Each line must be a JSON object; other JSON values such as
-	// "null", arrays, strings, or numbers are treated as malformed
-	// (json.Unmarshal into a struct would silently accept null).
-	if !strings.HasPrefix(line, "{") {
-		summary.Malformed++
-		return
-	}
-	var entry LogEntry
-	if err := json.Unmarshal([]byte(line), &entry); err != nil {
+	entry, ok := parseEntry(line)
+	if !ok {
 		summary.Malformed++
 		return
 	}
 	summary.ValidLines++
 
-	level := strings.TrimSpace(entry.Level)
-	levelKey := level
-	if levelKey == "" {
-		levelKey = "(missing)"
+	// Count each distinct level value under its own name. An
+	// omitted level counts as "(missing)"; an explicit empty level
+	// is counted under the empty string. The ERROR anomaly check
+	// trims whitespace and ignores case.
+	levelKey := "(missing)"
+	if entry.HasLevel {
+		levelKey = entry.Level
 	}
 	summary.LevelCounts[levelKey]++
-	if strings.EqualFold(level, "ERROR") {
+	if strings.EqualFold(strings.TrimSpace(entry.Level), "ERROR") {
 		summary.ErrorCount++
 	}
 
-	if entry.Message != "" {
+	if entry.HasMessage {
 		summary.MessageCounts[entry.Message]++
 	}
 	lower := strings.ToLower(entry.Message)
@@ -126,30 +181,68 @@ func (s Summary) TopMessages(n int) []MessageCount {
 	return counts
 }
 
-func printSummary(w io.Writer, s Summary, top int) {
-	fmt.Fprintf(w, "Total lines: %d\n", s.TotalLines)
-	fmt.Fprintf(w, "Valid lines: %d\n", s.ValidLines)
-	fmt.Fprintf(w, "Malformed lines: %d\n", s.Malformed)
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Levels:")
+// sanitize returns s with control characters (including newlines,
+// carriage returns, and escape sequences) replaced by the Unicode
+// replacement character, so a level value from untrusted input cannot
+// forge additional lines or hide counts in the terminal report.
+func sanitize(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return unicode.ReplacementChar
+		}
+		return r
+	}, s)
+}
+
+func printSummary(w io.Writer, s Summary, top int) error {
+	write := func(format string, args ...any) error {
+		_, err := fmt.Fprintf(w, format, args...)
+		return err
+	}
+	steps := []func() error{
+		func() error { return write("Total lines: %d\n", s.TotalLines) },
+		func() error { return write("Valid lines: %d\n", s.ValidLines) },
+		func() error { return write("Malformed lines: %d\n", s.Malformed) },
+		func() error { return write("\n") },
+		func() error { return write("Levels:\n") },
+	}
+	for _, step := range steps {
+		if err := step(); err != nil {
+			return err
+		}
+	}
 	levels := make([]string, 0, len(s.LevelCounts))
 	for level := range s.LevelCounts {
 		levels = append(levels, level)
 	}
 	sort.Strings(levels)
 	for _, level := range levels {
-		fmt.Fprintf(w, "  %s: %d\n", level, s.LevelCounts[level])
+		if err := write("  %s: %d\n", sanitize(level), s.LevelCounts[level]); err != nil {
+			return err
+		}
 	}
-	fmt.Fprintln(w, "")
-	fmt.Fprintf(w, "Top %d messages:\n", top)
+	if err := write("\nTop %d messages:\n", top); err != nil {
+		return err
+	}
 	for _, mc := range s.TopMessages(top) {
-		fmt.Fprintf(w, "  %d x %q\n", mc.Count, mc.Message)
+		// %q already escapes control characters in messages.
+		if err := write("  %d x %q\n", mc.Count, mc.Message); err != nil {
+			return err
+		}
 	}
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Anomalies:")
-	fmt.Fprintf(w, "  malformed JSON: %d\n", s.Malformed)
-	fmt.Fprintf(w, "  ERROR entries: %d\n", s.ErrorCount)
-	fmt.Fprintf(w, "  panic/fatal messages: %d\n", s.PanicFatalCount)
+	if err := write("\nAnomalies:\n"); err != nil {
+		return err
+	}
+	if err := write("  malformed JSON: %d\n", s.Malformed); err != nil {
+		return err
+	}
+	if err := write("  ERROR entries: %d\n", s.ErrorCount); err != nil {
+		return err
+	}
+	if err := write("  panic/fatal messages: %d\n", s.PanicFatalCount); err != nil {
+		return err
+	}
+	return nil
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -158,6 +251,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	file := fs.String("file", "", "path to JSON log file (reads stdin when omitted)")
 	top := fs.Int("top", 5, "number of most frequent messages to show")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if *top < 0 {
@@ -187,10 +283,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	printSummary(stdout, summary, *top)
+	if err := printSummary(stdout, summary, *top); err != nil {
+		fmt.Fprintf(stderr, "error: writing summary: %v\n", err)
+		return 1
+	}
 	return 0
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stdout))
 }
