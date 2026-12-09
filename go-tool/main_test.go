@@ -454,3 +454,30 @@ func TestMissingLevelSeparateFromNoLevelSuppliedLiteral(t *testing.T) {
 		t.Errorf("omitted-level line must be unindented, outside the supplied-level list:\n%s", text)
 	}
 }
+
+func TestRunUnreadableFileWithControlPathEscapesDiagnostic(t *testing.T) {
+	// A path containing a newline and an escape character: the
+	// diagnostic must keep them escaped (single quoted rendering)
+	// and must not contain a forged standalone line.
+	evilName := filepath.Join(t.TempDir(), "evil\nFAKE: 999\x1b[31m.log")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--file", evilName}, strings.NewReader(""), &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("run with unreadable evil path returned 0, want non-zero")
+	}
+	text := stderr.String()
+	if strings.Contains(text, "\nFAKE: 999") {
+		t.Errorf("stderr contains an unescaped newline creating a forged line: %q", text)
+	}
+	if !strings.Contains(text, "cannot read file") {
+		t.Errorf("stderr missing cannot-read diagnostic: %q", text)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "FAKE:") {
+			t.Errorf("stderr has a standalone forged line %q in %q", line, text)
+		}
+	}
+	if strings.Contains(text, "\x1b[") {
+		t.Errorf("stderr contains a raw escape sequence from the path: %q", text)
+	}
+}

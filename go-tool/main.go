@@ -264,6 +264,20 @@ func printSummary(w io.Writer, s Summary, top int) error {
 	return nil
 }
 
+// unwrapCause returns the innermost cause of err (for example the
+// errno behind an *os.PathError) without any path or operation text,
+// so diagnostics never re-print a raw, untrusted path embedded in a
+// wrapped error.
+func unwrapCause(err error) error {
+	for {
+		unwrapped := errors.Unwrap(err)
+		if unwrapped == nil {
+			return err
+		}
+		err = unwrapped
+	}
+}
+
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("loganalyzer", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -288,7 +302,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *file != "" {
 		f, err := os.Open(*file)
 		if err != nil {
-			fmt.Fprintf(stderr, "error: cannot read file %q: %v\n", *file, err)
+			// The path is printed once, in quoted (escaped) form;
+			// the cause is unwrapped so the *os.PathError does not
+			// re-print the raw path with any control characters.
+			fmt.Fprintf(stderr, "error: cannot read file %q: %v\n", *file, unwrapCause(err))
 			return 1
 		}
 		defer func() { _ = f.Close() }()
@@ -299,7 +316,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	summary, err := analyze(input)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		fmt.Fprintf(stderr, "error: %v\n", unwrapCause(err))
 		return 1
 	}
 	if err := printSummary(stdout, summary, *top); err != nil {
