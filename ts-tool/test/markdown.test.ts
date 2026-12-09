@@ -382,3 +382,50 @@ describe("review regressions", () => {
     assert.equal(markdownToHtml("[x](https://e.com\n"), "<p>[x](https://e.com</p>\n");
   });
 });
+
+describe("second review regressions", () => {
+  test("unmatched backtick run stays literal instead of retrying inside the run", () => {
+    assert.equal(parseInline("``a`"), "``a`");
+    assert.equal(markdownToHtml("``a`\n"), "<p>``a`</p>\n");
+  });
+  test("matched double-backtick code span still works", () => {
+    assert.equal(markdownToHtml("``code ` tick``\n"), "<p><code>code ` tick</code></p>\n");
+  });
+  test("nested link inside a link label is rendered as literal text", () => {
+    assert.equal(
+      markdownToHtml("[outer [inner](/i)](/o)\n"),
+      '<p><a href="/o">outer [inner](/i)</a></p>\n',
+    );
+  });
+  test("nested link inside bold inside a link label stays literal", () => {
+    assert.equal(
+      markdownToHtml("[outer **[inner](/i)**](/o)\n"),
+      '<p><a href="/o">outer <strong>[inner](/i)</strong></a></p>\n',
+    );
+  });
+  test("deeply nested brackets do not overflow the stack", () => {
+    const input = "[x".repeat(5000) + "z" + "](/u)".repeat(5000) + "\n";
+    const html = markdownToHtml(input);
+    assert.ok(html.startsWith("<p>"));
+    assert.ok(!html.includes("Maximum call stack"));
+  });
+  test("UTF-8 BOM before a fence does not truncate the block at a blank line", () => {
+    assert.equal(
+      markdownToHtml("\uFEFF```\nfirst\n\n# literal\n```\n"),
+      "<pre><code>first\n\n# literal\n</code></pre>\n",
+    );
+  });
+  test("emphasis search over many failed link attempts stays fast", () => {
+    const input = "**" + "[x](".repeat(8000);
+    const started = Date.now();
+    markdownToHtml(input);
+    assert.ok(Date.now() - started < 5000, "conversion took too long");
+  });
+  test("many unmatched bracket openers stay fast", () => {
+    const input = "[x".repeat(20000);
+    const started = Date.now();
+    const html = markdownToHtml(input);
+    assert.ok(Date.now() - started < 5000, "conversion took too long");
+    assert.equal(html, `<p>${input}</p>\n`);
+  });
+});

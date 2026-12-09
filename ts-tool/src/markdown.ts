@@ -38,6 +38,15 @@ export function sanitizeUrl(url: string): string {
   return cleaned;
 }
 
+/** Length of the backtick run starting at index i (0 when not a backtick). */
+function backtickRunLength(text: string, i: number): number {
+  let j = i;
+  while (j < text.length && text[j] === "`") {
+    j++;
+  }
+  return j - i;
+}
+
 /**
  * Find the end of an inline code span starting at text[start] === '`'.
  * Returns the index just past the closing backtick run, or -1 when the
@@ -79,7 +88,9 @@ function findClosingDelimiter(
     const ch = text[i] ?? "";
     if (ch === "`") {
       const end = codeSpanEnd(text, i);
-      i = end === -1 ? i + 1 : end;
+      // On failure skip the whole unmatched run so a shorter run inside
+      // it cannot be retried as a fresh opener.
+      i = end === -1 ? i + Math.max(1, backtickRunLength(text, i)) : end;
       continue;
     }
     if (ch === "[") {
@@ -120,37 +131,35 @@ function linkDestinationEnd(text: string, start: number): number {
   if (bracketEnd === -1 || text[bracketEnd + 1] !== "(") {
     return -1;
   }
-  let depth = 0;
-  for (let i = bracketEnd + 1; i < text.length; i++) {
-    const ch = text[i] ?? "";
-    if (/\s/.test(ch)) {
-      return -1;
-    }
-    if (ch === "(") {
-      depth++;
-    } else if (ch === ")") {
-      depth--;
-      if (depth === 0) {
-        return i + 1;
-      }
-    }
-  }
-  return -1;
+  // Reuse the bounded destination scan so emphasis lookahead over many
+  // failed "[x](" attempts stays linear instead of rescanning suffixes.
+  const dest = parseDestination(text, bracketEnd + 1);
+  return dest ? dest.nextIndex : -1;
 }
+
+/**
+ * Upper bound on a link-label scan. Ordinary labels are far shorter;
+ * capping the scan keeps many unmatched '[' openers in one paragraph
+ * from each rescanning the whole remaining suffix (quadratic blow-up).
+ * A label longer than this is treated as plain text.
+ */
+const MAX_LABEL_SCAN = 2000;
 
 /**
  * Find the ']' matching the '[' at text[start], tracking bracket depth
  * and skipping inline code spans so brackets inside code do not count.
- * Returns -1 when there is no matching bracket.
+ * Returns -1 when there is no matching bracket (or the label would
+ * exceed MAX_LABEL_SCAN characters).
  */
 function findBracketEnd(text: string, start: number): number {
+  const limit = Math.min(text.length, start + MAX_LABEL_SCAN);
   let depth = 0;
   let i = start;
-  while (i < text.length) {
+  while (i < limit) {
     const ch = text[i] ?? "";
     if (ch === "`") {
       const end = codeSpanEnd(text, i);
-      i = end === -1 ? i + 1 : end;
+      i = end === -1 ? i + Math.max(1, backtickRunLength(text, i)) : end;
       continue;
     }
     if (ch === "[") {
@@ -221,13 +230,17 @@ function parseLink(
   const linkText = text.slice(start + 1, bracketEnd);
   const href = escapeHtml(sanitizeUrl(dest.url));
   return {
-    html: `<a href="${href}">${parseInline(linkText)}</a>`,
+    html: `<a href="${href}">${parseInline(linkText, true)}</a>`,
     nextIndex: dest.nextIndex,
   };
 }
 
-/** Convert inline Markdown (bold, italic, code, links) to HTML. */
-export function parseInline(text: string): string {
+/**
+ * Convert inline Markdown (bold, italic, code, links) to HTML.
+ * `inLinkLabel` disables link creation (links cannot nest); it is set
+ * while rendering a link label and propagated through nested emphasis.
+ */
+export function parseInline(text: string, inLinkLabel = false): string {
   let result = "";
   let i = 0;
   while (i < text.length) {
@@ -246,13 +259,15 @@ export function parseInline(text: string): string {
         result += `<code>${escapeHtml(text.slice(openEnd, closeStart))}</code>`;
         i = end;
       } else {
-        result += escapeHtml(ch);
-        i++;
+        // Unmatched run stays literal; emit the whole run at once.
+        const runLen = Math.max(1, backtickRunLength(text, i));
+        result += escapeHtml(text.slice(i, i + runLen));
+        i += runLen;
       }
       continue;
     }
 
-    if (ch === "[") {
+    if (ch === "[" && !inLinkLabel) {
       const link = parseLink(text, i);
       if (link) {
         result += link.html;
@@ -269,7 +284,7 @@ export function parseInline(text: string): string {
       if (text.startsWith("***", i) && text[i + 3] !== undefined && text[i + 3] !== " " && text[i + 3] !== "*") {
         const end = findClosingDelimiter(text, i + 3, "***");
         if (end > i + 3) {
-          result += `<strong><em>${parseInline(text.slice(i + 3, end))}</em></strong>`;
+          result += `<strong><em>${parseInline(text.slice(i + 3, end), inLinkLabel)}</em></strong>`;
           i = end + 3;
           continue;
         }
@@ -278,7 +293,7 @@ export function parseInline(text: string): string {
       if (text.startsWith("**", i) && text[i + 2] !== undefined && text[i + 2] !== " " && text[i + 2] !== "*") {
         const end = findClosingDelimiter(text, i + 2, "**");
         if (end > i + 2) {
-          result += `<strong>${parseInline(text.slice(i + 2, end))}</strong>`;
+          result += `<strong>${parseInline(text.slice(i + 2, end), inLinkLabel)}</strong>`;
           i = end + 2;
           continue;
         }
@@ -289,7 +304,7 @@ export function parseInline(text: string): string {
       if (!text.startsWith("**", i) && text[i + 1] !== undefined && text[i + 1] !== " " && text[i + 1] !== "*") {
         const end = findClosingDelimiter(text, i + 1, "*");
         if (end > i + 1) {
-          result += `<em>${parseInline(text.slice(i + 1, end))}</em>`;
+          result += `<em>${parseInline(text.slice(i + 1, end), inLinkLabel)}</em>`;
           i = end + 1;
           continue;
         }
@@ -313,14 +328,16 @@ function isFence(line: string): boolean {
   return line.trim().startsWith("```");
 }
 
-/** Number of backticks in the leading run of a (possibly indented) fence line. */
+/**
+ * Number of backticks in the leading run of a (possibly indented) fence
+ * line. Leading whitespace is normalised the same way as in isFence
+ * (trim() also removes a UTF-8 BOM) so the counted length always agrees
+ * with fence recognition.
+ */
 function fenceLength(line: string): number {
-  let i = 0;
-  while (i < line.length && (line[i] === " " || line[i] === "\t")) {
-    i++;
-  }
+  const trimmed = line.trimStart();
   let count = 0;
-  while (i + count < line.length && line[i + count] === "`") {
+  while (count < trimmed.length && trimmed[count] === "`") {
     count++;
   }
   return count;
