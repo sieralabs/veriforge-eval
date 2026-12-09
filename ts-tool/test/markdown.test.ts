@@ -460,3 +460,21 @@ describe("third review regressions", () => {
     );
   });
 });
+
+describe("fourth review regressions", () => {
+  test("code span beyond the label scan budget does not produce a link", () => {
+    const input = "[" + "`" + "](/u)" + "x".repeat(2100) + "`" + "\n";
+    const html = markdownToHtml(input);
+    assert.ok(!html.includes("<a "), `expected no anchor, got: ${html.slice(0, 120)}`);
+    assert.ok(html.includes("<code>"), "expected the code span to be preserved");
+  });
+  test("emphasis search with unmatched backtick runs stays fast", () => {
+    const input =
+      "*a ".repeat(600) +
+      Array.from({ length: 60 }, (_, k) => "`".repeat(k + 1) + "x").join("") +
+      "x".repeat(20000);
+    const started = Date.now();
+    markdownToHtml(input);
+    assert.ok(Date.now() - started < 5000, "conversion took too long");
+  });
+});

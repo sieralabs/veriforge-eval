@@ -62,6 +62,9 @@ function backtickRunLength(text: string, i: number): number {
  * Returns the index just past the closing backtick run, or -1 when the
  * span is unterminated. The run length must match the opener.
  */
+/** Returned when a code-span search reaches its limit without a match. */
+const CODE_SPAN_EXHAUSTED = -2;
+
 function codeSpanEnd(
   text: string,
   start: number,
@@ -83,7 +86,9 @@ function codeSpanEnd(
     }
     i = j > i ? j : i + 1;
   }
-  return -1;
+  // Reached the limit: distinguish "no closer within budget" (-2) from
+  // "no closer exists in the text" (-1, only when limit is the full text).
+  return limit < text.length ? CODE_SPAN_EXHAUSTED : -1;
 }
 
 /**
@@ -102,7 +107,12 @@ function findClosingDelimiter(
   while (i < limit) {
     const ch = text[i] ?? "";
     if (ch === "`") {
-      const end = codeSpanEnd(text, i);
+      const end = codeSpanEnd(text, i, limit);
+      if (end === CODE_SPAN_EXHAUSTED) {
+        // Budget exhausted inside a possible code span: stop rather than
+        // resuming inside it and mistaking its contents for a closer.
+        return -1;
+      }
       // On failure skip the whole unmatched run so a shorter run inside
       // it cannot be retried as a fresh opener.
       i = end === -1 ? i + Math.max(1, backtickRunLength(text, i)) : end;
@@ -166,6 +176,11 @@ function findBracketEnd(text: string, start: number): number {
     const ch = text[i] ?? "";
     if (ch === "`") {
       const end = codeSpanEnd(text, i, limit);
+      if (end === CODE_SPAN_EXHAUSTED) {
+        // The matching ']' may lie inside a code span past the budget;
+        // reject this link candidate instead of resuming inside the span.
+        return -1;
+      }
       i = end === -1 ? i + Math.max(1, backtickRunLength(text, i)) : end;
       continue;
     }
