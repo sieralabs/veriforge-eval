@@ -429,3 +429,34 @@ describe("second review regressions", () => {
     assert.equal(html, `<p>${input}</p>\n`);
   });
 });
+
+describe("third review regressions", () => {
+  test("many unmatched emphasis openers stay fast and literal", () => {
+    const input = "*a ".repeat(20000);
+    const started = Date.now();
+    const html = markdownToHtml(input);
+    assert.ok(Date.now() - started < 5000, "conversion took too long");
+    assert.equal(html, `<p>${input.trimEnd()}</p>\n`);
+  });
+  test("many unmatched bold openers stay fast", () => {
+    const input = "**a ".repeat(10000);
+    const started = Date.now();
+    markdownToHtml(input);
+    assert.ok(Date.now() - started < 5000, "conversion took too long");
+  });
+  test("bracket runs with unmatched backtick runs stay fast", () => {
+    let input = "";
+    for (let k = 0; k < 20; k++) {
+      input += "[".repeat(1000) + "`".repeat((k % 200) + 1) + "x";
+    }
+    const started = Date.now();
+    markdownToHtml(input);
+    assert.ok(Date.now() - started < 5000, "conversion took too long");
+  });
+  test("short label with a matched code span still renders as a link", () => {
+    assert.equal(
+      markdownToHtml("[Use `arr[0]`](/docs)\n"),
+      '<p><a href="/docs">Use <code>arr[0]</code></a></p>\n',
+    );
+  });
+});

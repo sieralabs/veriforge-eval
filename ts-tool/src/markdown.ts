@@ -38,6 +38,16 @@ export function sanitizeUrl(url: string): string {
   return cleaned;
 }
 
+/**
+ * Upper bounds on look-ahead scans. Ordinary labels, URLs and emphasis
+ * spans are far shorter; capping each scan keeps pathological inputs
+ * (many unmatched openers in one paragraph) linear instead of quadratic.
+ * A construct exceeding its bound is treated as plain text.
+ */
+const MAX_LABEL_SCAN = 2000;
+const MAX_URL_SCAN = 2000;
+const MAX_EMPHASIS_SCAN = 2000;
+
 /** Length of the backtick run starting at index i (0 when not a backtick). */
 function backtickRunLength(text: string, i: number): number {
   let j = i;
@@ -52,16 +62,20 @@ function backtickRunLength(text: string, i: number): number {
  * Returns the index just past the closing backtick run, or -1 when the
  * span is unterminated. The run length must match the opener.
  */
-function codeSpanEnd(text: string, start: number): number {
+function codeSpanEnd(
+  text: string,
+  start: number,
+  limit: number = text.length,
+): number {
   let openEnd = start;
-  while (openEnd < text.length && text[openEnd] === "`") {
+  while (openEnd < limit && text[openEnd] === "`") {
     openEnd++;
   }
   const runLen = openEnd - start;
   let i = openEnd;
-  while (i < text.length) {
+  while (i < limit) {
     let j = i;
-    while (j < text.length && text[j] === "`") {
+    while (j < limit && text[j] === "`") {
       j++;
     }
     if (j - i === runLen) {
@@ -83,8 +97,9 @@ function findClosingDelimiter(
   start: number,
   delimiter: string,
 ): number {
+  const limit = Math.min(text.length, start + MAX_EMPHASIS_SCAN);
   let i = start;
-  while (i < text.length) {
+  while (i < limit) {
     const ch = text[i] ?? "";
     if (ch === "`") {
       const end = codeSpanEnd(text, i);
@@ -138,14 +153,6 @@ function linkDestinationEnd(text: string, start: number): number {
 }
 
 /**
- * Upper bound on a link-label scan. Ordinary labels are far shorter;
- * capping the scan keeps many unmatched '[' openers in one paragraph
- * from each rescanning the whole remaining suffix (quadratic blow-up).
- * A label longer than this is treated as plain text.
- */
-const MAX_LABEL_SCAN = 2000;
-
-/**
  * Find the ']' matching the '[' at text[start], tracking bracket depth
  * and skipping inline code spans so brackets inside code do not count.
  * Returns -1 when there is no matching bracket (or the label would
@@ -158,7 +165,7 @@ function findBracketEnd(text: string, start: number): number {
   while (i < limit) {
     const ch = text[i] ?? "";
     if (ch === "`") {
-      const end = codeSpanEnd(text, i);
+      const end = codeSpanEnd(text, i, limit);
       i = end === -1 ? i + Math.max(1, backtickRunLength(text, i)) : end;
       continue;
     }
@@ -174,13 +181,6 @@ function findBracketEnd(text: string, start: number): number {
   }
   return -1;
 }
-
-/**
- * Upper bound on a link destination scan. Ordinary URLs are far shorter;
- * capping the scan keeps a failed "[x](" in a long whitespace-free run
- * from rescanning the whole suffix (quadratic blow-up).
- */
-const MAX_URL_SCAN = 2000;
 
 /**
  * Find the end of the `(url)` destination opening at text[start] === '('.
