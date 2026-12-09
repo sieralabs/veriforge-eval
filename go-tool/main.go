@@ -294,7 +294,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "error: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		quoted := make([]string, len(fs.Args()))
+		for i, arg := range fs.Args() {
+			quoted[i] = fmt.Sprintf("%q", arg)
+		}
+		fmt.Fprintf(stderr, "error: unexpected arguments: %s\n", strings.Join(quoted, " "))
 		return 2
 	}
 

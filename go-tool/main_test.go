@@ -481,3 +481,26 @@ func TestRunUnreadableFileWithControlPathEscapesDiagnostic(t *testing.T) {
 		t.Errorf("stderr contains a raw escape sequence from the path: %q", text)
 	}
 }
+
+func TestRunUnexpectedArgumentWithControlTextEscapesDiagnostic(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"bogus\nFAKE: 999\x1b[31m"}, strings.NewReader(""), &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("run with unexpected control-text argument returned 0, want non-zero")
+	}
+	text := stderr.String()
+	if strings.Contains(text, "\nFAKE: 999") {
+		t.Errorf("stderr contains an unescaped newline from the argument: %q", text)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "FAKE:") {
+			t.Errorf("stderr has a standalone forged line %q in %q", line, text)
+		}
+	}
+	if strings.Contains(text, "\x1b[") {
+		t.Errorf("stderr contains a raw escape sequence from the argument: %q", text)
+	}
+	if !strings.Contains(text, "unexpected arguments") {
+		t.Errorf("stderr missing unexpected-arguments diagnostic: %q", text)
+	}
+}
