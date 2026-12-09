@@ -466,9 +466,8 @@ describe("fourth review regressions", () => {
     const input = "[" + "`" + "](/u)" + "x".repeat(2100) + "`" + "\n";
     const html = markdownToHtml(input);
     assert.ok(!html.includes("<a "), `expected no anchor, got: ${html.slice(0, 120)}`);
-    // The long span is preserved as code content (rendered literally here
-    // because the paragraph path emits it escaped); either way no anchor.
-    assert.ok(html.startsWith("<p>["));
+    assert.ok(html.includes("<code>"), "expected the code span to be preserved as code");
+    assert.ok(html.includes("](/u)"), "expected the span content to be preserved");
   });
   test("emphasis search with unmatched backtick runs stays fast", () => {
     const input =
@@ -495,5 +494,17 @@ describe("fifth review regressions", () => {
     const started = Date.now();
     markdownToHtml(input);
     assert.ok(Date.now() - started < 5000, "conversion took too long");
+  });
+});
+
+describe("sixth review regressions", () => {
+  test("code spans inside sliced emphasis render with correct content", () => {
+    assert.equal(parseInline("`a`*`bcd`*"), "<code>a</code><em><code>bcd</code></em>");
+  });
+  test("long matched code span renders as code and is not a link", () => {
+    const input = "[" + "`" + "](/u)" + "x".repeat(2100) + "`" + "\n";
+    const html = markdownToHtml(input);
+    assert.ok(!html.includes("<a "));
+    assert.ok(html.includes("<code>](/u)"));
   });
 });

@@ -87,16 +87,16 @@ function resolveCodeSpan(
 ): number {
   const hit = cache.codeSpan.get(start);
   if (hit !== undefined && hit !== CODE_SPAN_EXHAUSTED) {
-    return hit;
-  }
-  if (hit === CODE_SPAN_EXHAUSTED && limit >= text.length) {
-    return hit;
+    // Cached value is the actual endpoint (or -1 when unmatched).
+    return hit > limit ? CODE_SPAN_EXHAUSTED : hit;
   }
   let result = codeSpanEnd(text, start, limit);
   if (result === CODE_SPAN_EXHAUSTED) {
-    // One confirming scan to end of text; cached thereafter.
+    // One confirming scan to end of text; cache the actual endpoint so
+    // later full-text lookups can still render the matched span.
     const full = codeSpanEnd(text, start);
-    result = full === -1 ? -1 : CODE_SPAN_EXHAUSTED;
+    cache.codeSpan.set(start, full);
+    return full === -1 ? -1 : CODE_SPAN_EXHAUSTED;
   }
   cache.codeSpan.set(start, result);
   return result;
@@ -303,7 +303,7 @@ function parseLink(
   const linkText = text.slice(start + 1, bracketEnd);
   const href = escapeHtml(sanitizeUrl(dest.url));
   return {
-    html: `<a href="${href}">${parseInline(linkText, true, cache)}</a>`,
+    html: `<a href="${href}">${parseInline(linkText, true)}</a>`,
     nextIndex: dest.nextIndex,
   };
 }
@@ -361,7 +361,7 @@ export function parseInline(
       if (text.startsWith("***", i) && text[i + 3] !== undefined && text[i + 3] !== " " && text[i + 3] !== "*") {
         const end = findClosingDelimiter(text, i + 3, "***", cache);
         if (end > i + 3) {
-          result += `<strong><em>${parseInline(text.slice(i + 3, end), inLinkLabel, cache)}</em></strong>`;
+          result += `<strong><em>${parseInline(text.slice(i + 3, end), inLinkLabel)}</em></strong>`;
           i = end + 3;
           continue;
         }
@@ -370,7 +370,7 @@ export function parseInline(
       if (text.startsWith("**", i) && text[i + 2] !== undefined && text[i + 2] !== " " && text[i + 2] !== "*") {
         const end = findClosingDelimiter(text, i + 2, "**", cache);
         if (end > i + 2) {
-          result += `<strong>${parseInline(text.slice(i + 2, end), inLinkLabel, cache)}</strong>`;
+          result += `<strong>${parseInline(text.slice(i + 2, end), inLinkLabel)}</strong>`;
           i = end + 2;
           continue;
         }
@@ -381,7 +381,7 @@ export function parseInline(
       if (!text.startsWith("**", i) && text[i + 1] !== undefined && text[i + 1] !== " " && text[i + 1] !== "*") {
         const end = findClosingDelimiter(text, i + 1, "*", cache);
         if (end > i + 1) {
-          result += `<em>${parseInline(text.slice(i + 1, end), inLinkLabel, cache)}</em>`;
+          result += `<em>${parseInline(text.slice(i + 1, end), inLinkLabel)}</em>`;
           i = end + 1;
           continue;
         }
