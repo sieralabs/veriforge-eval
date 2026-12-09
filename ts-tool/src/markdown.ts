@@ -48,6 +48,16 @@ const MAX_LABEL_SCAN = 2000;
 const MAX_URL_SCAN = 2000;
 const MAX_EMPHASIS_SCAN = 2000;
 
+/** Per-parse caches so repeated lookahead reuses each scan once. */
+interface ScanCache {
+  bracketEnd: Map<number, number>;
+  codeSpan: Map<number, number>;
+}
+
+function newScanCache(): ScanCache {
+  return { bracketEnd: new Map(), codeSpan: new Map() };
+}
+
 /** Length of the backtick run starting at index i (0 when not a backtick). */
 function backtickRunLength(text: string, i: number): number {
   let j = i;
@@ -62,6 +72,36 @@ function backtickRunLength(text: string, i: number): number {
  * Returns the index just past the closing backtick run, or -1 when the
  * span is unterminated. The run length must match the opener.
  */
+/**
+ * Resolve a code span at `start` within `limit`, using the cache.
+ * When the bounded search exhausts its budget, confirm once (cached)
+ * whether a matching run exists anywhere later: if none exists the span
+ * is simply unmatched (resume after the run); if one exists, report
+ * CODE_SPAN_EXHAUSTED so callers apply code-span precedence.
+ */
+function resolveCodeSpan(
+  text: string,
+  start: number,
+  limit: number,
+  cache: ScanCache,
+): number {
+  const hit = cache.codeSpan.get(start);
+  if (hit !== undefined && hit !== CODE_SPAN_EXHAUSTED) {
+    return hit;
+  }
+  if (hit === CODE_SPAN_EXHAUSTED && limit >= text.length) {
+    return hit;
+  }
+  let result = codeSpanEnd(text, start, limit);
+  if (result === CODE_SPAN_EXHAUSTED) {
+    // One confirming scan to end of text; cached thereafter.
+    const full = codeSpanEnd(text, start);
+    result = full === -1 ? -1 : CODE_SPAN_EXHAUSTED;
+  }
+  cache.codeSpan.set(start, result);
+  return result;
+}
+
 /** Returned when a code-span search reaches its limit without a match. */
 const CODE_SPAN_EXHAUSTED = -2;
 
@@ -101,13 +141,14 @@ function findClosingDelimiter(
   text: string,
   start: number,
   delimiter: string,
+  cache: ScanCache,
 ): number {
   const limit = Math.min(text.length, start + MAX_EMPHASIS_SCAN);
   let i = start;
   while (i < limit) {
     const ch = text[i] ?? "";
     if (ch === "`") {
-      const end = codeSpanEnd(text, i, limit);
+      const end = resolveCodeSpan(text, i, limit, cache);
       if (end === CODE_SPAN_EXHAUSTED) {
         // Budget exhausted inside a possible code span: stop rather than
         // resuming inside it and mistaking its contents for a closer.
@@ -119,7 +160,7 @@ function findClosingDelimiter(
       continue;
     }
     if (ch === "[") {
-      const linkEnd = linkDestinationEnd(text, i);
+      const linkEnd = linkDestinationEnd(text, i, cache);
       i = linkEnd === -1 ? i + 1 : linkEnd;
       continue;
     }
@@ -151,8 +192,12 @@ function findClosingDelimiter(
  * Returns -1 when no such destination exists. Used to keep asterisks in
  * a URL from closing surrounding emphasis while scanning.
  */
-function linkDestinationEnd(text: string, start: number): number {
-  const bracketEnd = findBracketEnd(text, start);
+function linkDestinationEnd(
+  text: string,
+  start: number,
+  cache: ScanCache,
+): number {
+  const bracketEnd = findBracketEnd(text, start, cache);
   if (bracketEnd === -1 || text[bracketEnd + 1] !== "(") {
     return -1;
   }
@@ -168,17 +213,27 @@ function linkDestinationEnd(text: string, start: number): number {
  * Returns -1 when there is no matching bracket (or the label would
  * exceed MAX_LABEL_SCAN characters).
  */
-function findBracketEnd(text: string, start: number): number {
+function findBracketEnd(
+  text: string,
+  start: number,
+  cache: ScanCache,
+): number {
+  const cached = cache.bracketEnd.get(start);
+  if (cached !== undefined) {
+    return cached;
+  }
   const limit = Math.min(text.length, start + MAX_LABEL_SCAN);
   let depth = 0;
   let i = start;
   while (i < limit) {
     const ch = text[i] ?? "";
     if (ch === "`") {
-      const end = codeSpanEnd(text, i, limit);
+      const end = resolveCodeSpan(text, i, limit, cache);
       if (end === CODE_SPAN_EXHAUSTED) {
         // The matching ']' may lie inside a code span past the budget;
         // reject this link candidate instead of resuming inside the span.
+        // Do not cache -1 here: the cached codeSpan result lets a later
+        // full-text lookup succeed (see resolveCodeSpan).
         return -1;
       }
       i = end === -1 ? i + Math.max(1, backtickRunLength(text, i)) : end;
@@ -189,11 +244,13 @@ function findBracketEnd(text: string, start: number): number {
     } else if (ch === "]") {
       depth--;
       if (depth === 0) {
+        cache.bracketEnd.set(start, i);
         return i;
       }
     }
     i++;
   }
+  cache.bracketEnd.set(start, -1);
   return -1;
 }
 
@@ -230,8 +287,9 @@ function parseDestination(
 function parseLink(
   text: string,
   start: number,
+  cache: ScanCache,
 ): { html: string; nextIndex: number } | null {
-  const bracketEnd = findBracketEnd(text, start);
+  const bracketEnd = findBracketEnd(text, start, cache);
   if (bracketEnd === -1) {
     return null;
   }
@@ -245,7 +303,7 @@ function parseLink(
   const linkText = text.slice(start + 1, bracketEnd);
   const href = escapeHtml(sanitizeUrl(dest.url));
   return {
-    html: `<a href="${href}">${parseInline(linkText, true)}</a>`,
+    html: `<a href="${href}">${parseInline(linkText, true, cache)}</a>`,
     nextIndex: dest.nextIndex,
   };
 }
@@ -255,17 +313,21 @@ function parseLink(
  * `inLinkLabel` disables link creation (links cannot nest); it is set
  * while rendering a link label and propagated through nested emphasis.
  */
-export function parseInline(text: string, inLinkLabel = false): string {
+export function parseInline(
+  text: string,
+  inLinkLabel = false,
+  cache: ScanCache = newScanCache(),
+): string {
   let result = "";
   let i = 0;
   while (i < text.length) {
     const ch = text[i] ?? "";
 
     if (ch === "`") {
-      const end = codeSpanEnd(text, i);
+      const end = resolveCodeSpan(text, i, text.length, cache);
       // codeSpanEnd returns one past the closing run; content ends where
       // the closing run begins (same run length as the opener).
-      if (end !== -1) {
+      if (end > 0) {
         let openEnd = i;
         while (openEnd < text.length && text[openEnd] === "`") {
           openEnd++;
@@ -283,7 +345,7 @@ export function parseInline(text: string, inLinkLabel = false): string {
     }
 
     if (ch === "[" && !inLinkLabel) {
-      const link = parseLink(text, i);
+      const link = parseLink(text, i, cache);
       if (link) {
         result += link.html;
         i = link.nextIndex;
@@ -297,18 +359,18 @@ export function parseInline(text: string, inLinkLabel = false): string {
     if (ch === "*") {
       // ***text*** -> bold + italic
       if (text.startsWith("***", i) && text[i + 3] !== undefined && text[i + 3] !== " " && text[i + 3] !== "*") {
-        const end = findClosingDelimiter(text, i + 3, "***");
+        const end = findClosingDelimiter(text, i + 3, "***", cache);
         if (end > i + 3) {
-          result += `<strong><em>${parseInline(text.slice(i + 3, end), inLinkLabel)}</em></strong>`;
+          result += `<strong><em>${parseInline(text.slice(i + 3, end), inLinkLabel, cache)}</em></strong>`;
           i = end + 3;
           continue;
         }
       }
       // **text** -> bold
       if (text.startsWith("**", i) && text[i + 2] !== undefined && text[i + 2] !== " " && text[i + 2] !== "*") {
-        const end = findClosingDelimiter(text, i + 2, "**");
+        const end = findClosingDelimiter(text, i + 2, "**", cache);
         if (end > i + 2) {
-          result += `<strong>${parseInline(text.slice(i + 2, end), inLinkLabel)}</strong>`;
+          result += `<strong>${parseInline(text.slice(i + 2, end), inLinkLabel, cache)}</strong>`;
           i = end + 2;
           continue;
         }
@@ -317,9 +379,9 @@ export function parseInline(text: string, inLinkLabel = false): string {
       // search rejects asterisk runs longer than one, so nested bold such
       // as *a **b** c* keeps its inner ** for recursive parsing.
       if (!text.startsWith("**", i) && text[i + 1] !== undefined && text[i + 1] !== " " && text[i + 1] !== "*") {
-        const end = findClosingDelimiter(text, i + 1, "*");
+        const end = findClosingDelimiter(text, i + 1, "*", cache);
         if (end > i + 1) {
-          result += `<em>${parseInline(text.slice(i + 1, end), inLinkLabel)}</em>`;
+          result += `<em>${parseInline(text.slice(i + 1, end), inLinkLabel, cache)}</em>`;
           i = end + 1;
           continue;
         }
