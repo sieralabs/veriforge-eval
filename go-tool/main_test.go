@@ -385,8 +385,18 @@ func TestMissingLevelSeparateFromLiteral(t *testing.T) {
 	if err := printSummary(&out, s, 5); err != nil {
 		t.Fatalf("printSummary error: %v", err)
 	}
-	if count := strings.Count(out.String(), "(missing): 1"); count != 2 {
-		t.Errorf("output should show both (missing) counts separately, got %d occurrences:\n%s", count, out.String())
+	// The two lines must be distinguishable: a supplied "(missing)"
+	// level appears in the supplied-level list, while the omitted
+	// level appears after it with an explicit label.
+	text := out.String()
+	if !strings.Contains(text, "(missing): 1") {
+		t.Errorf("output missing supplied (missing) level line:\n%s", text)
+	}
+	if !strings.Contains(text, "(no level supplied): 1") {
+		t.Errorf("output missing omitted-level line with explicit label:\n%s", text)
+	}
+	if strings.Count(text, "(missing): 1") != 1 {
+		t.Errorf("supplied (missing) label should appear exactly once:\n%s", text)
 	}
 }
 
@@ -402,5 +412,17 @@ func TestSanitizeEscapesControlCharactersReversibly(t *testing.T) {
 	}
 	if got := sanitize("INFO\tA"); got != "INFO\\u0009A" {
 		t.Errorf("sanitize(tab) = %q, want escaped form, got %q", got, got)
+	}
+	// A literal backslash is escaped too, so a level containing an
+	// actual newline renders differently from a level containing
+	// the literal escape text for a newline.
+	if got, want := sanitize("INFO\\u000a"), "INFO\\u005cu000a"; got != want {
+		t.Errorf("sanitize(literal backslash-u000a) = %q, want %q", got, want)
+	}
+	if sanitize("INFO\n") == sanitize("INFO\\u000a") {
+		t.Error("newline level and literal-escape level must sanitize differently")
+	}
+	if got := sanitize("A\\B"); got != "A\\u005cB" {
+		t.Errorf("sanitize(literal backslash) = %q, want A\\u005cB form", got)
 	}
 }

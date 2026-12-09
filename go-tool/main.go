@@ -185,16 +185,18 @@ func (s Summary) TopMessages(n int) []MessageCount {
 	return counts
 }
 
-// sanitize escapes control characters in s reversibly (for example
-// a newline becomes the two characters \\n and U+0001 becomes
-// \\u0001), so a level value from untrusted input cannot forge
-// additional lines in the terminal report and distinct level values
-// remain distinguishable when printed.
+// sanitize escapes control characters and literal backslashes in s
+// reversibly (a newline becomes the six characters \\u000a, U+0001
+// becomes \\u0001, and a literal backslash becomes \\u005c), so a level
+// value from untrusted input cannot forge additional lines in the
+// terminal report and distinct level values remain distinguishable
+// when printed: a level holding an actual newline can never render
+// the same as a level holding the literal text of its escape.
 func sanitize(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if unicode.IsControl(r) {
+		if r == '\\' || unicode.IsControl(r) {
 			fmt.Fprintf(&b, "\\u%04x", r)
 		} else {
 			b.WriteRune(r)
@@ -230,8 +232,11 @@ func printSummary(w io.Writer, s Summary, top int) error {
 			return err
 		}
 	}
+	// The omitted-level count is reported after the supplied-level
+	// list under an explicit label, so it cannot be confused with a
+	// supplied level whose value happens to be "(missing)".
 	if s.MissingLevel > 0 {
-		if err := write("  %s: %d\n", "(missing)", s.MissingLevel); err != nil {
+		if err := write("  (no level supplied): %d\n", s.MissingLevel); err != nil {
 			return err
 		}
 	}
