@@ -225,13 +225,19 @@ func writeOutput(dest string, data []byte, inputs []string, stdout io.Writer) er
 		return fmt.Errorf("output path %s is a directory", dest)
 	}
 
-	root, err := os.OpenRoot(filepath.Dir(dest))
+	dir, base := splitPath(dest)
+	if base == "" {
+		return fmt.Errorf("output path %s must not end with a path separator", dest)
+	}
+	resolvedDir, err := resolveDirPath(dir)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(resolvedDir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-
-	base := filepath.Base(dest)
 	if err := checkDestination(root, base, inputs); err != nil {
 		return err
 	}
@@ -265,11 +271,11 @@ func writeOutput(dest string, data []byte, inputs []string, stdout io.Writer) er
 }
 
 // checkDestination refuses the rename when the destination entry inside the
-// opened directory is one of the input files. The destination itself must not
-// be a directory either, or the rename would destroy the directory entry that
-// carries the base name.
+// opened directory is one of the input files. The entry itself is examined
+// without following symlinks: renaming replaces a symlink entry rather than
+// its target, so a distinct output symlink is still a valid destination.
 func checkDestination(root *os.Root, base string, inputs []string) error {
-	fi, err := root.Stat(base)
+	fi, err := root.Lstat(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -312,9 +318,87 @@ func openTempFile(root *os.Root) (string, *os.File, error) {
 	return "", nil, errors.New("could not create a temporary file next to the output")
 }
 
+// splitPath splits p into its directory and base name without any lexical
+// cleaning: parent references must reach the filesystem as written.
+func splitPath(p string) (string, string) {
+	s := filepath.ToSlash(p)
+	if i := strings.LastIndexByte(s, '/'); i >= 0 {
+		return s[:i], s[i+1:]
+	}
+	return ".", s
+}
+
+// resolveDirPath resolves dir component by component, the way the filesystem
+// resolves paths: symlinks are followed as they are encountered, so a parent
+// reference after a symlink refers to the target's parent, not the
+// symlink's lexical parent.
+func resolveDirPath(dir string) (string, error) {
+	parts := strings.Split(filepath.ToSlash(dir), "/")
+	var cur []string
+	if filepath.IsAbs(dir) {
+		cur = nil
+	} else {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		cur = strings.Split(strings.Trim(filepath.ToSlash(wd), "/"), "/")
+		if len(cur) == 1 && cur[0] == "" {
+			cur = nil
+		}
+	}
+	for _, part := range parts {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if len(cur) > 0 {
+				cur = cur[:len(cur)-1]
+			}
+		default:
+			cur = append(cur, part)
+			full := "/" + strings.Join(cur, "/")
+			fi, err := os.Lstat(full)
+			if err != nil {
+				return "", err
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				target, err := filepath.EvalSymlinks(full)
+				if err != nil {
+					return "", err
+				}
+				cur = strings.Split(strings.Trim(filepath.ToSlash(target), "/"), "/")
+				if len(cur) == 1 && cur[0] == "" {
+					cur = nil
+				}
+			}
+		}
+	}
+	return "/" + strings.Join(cur, "/"), nil
+}
+
+// kernelPath resolves p the way the filesystem does, including the final
+// component, and returns the resolved absolute path. When resolution
+// fails, a lexically cleaned fallback is returned.
+func kernelPath(p string) string {
+	dir, base := splitPath(p)
+	rdir, err := resolveDirPath(dir)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	full := rdir + "/" + base
+	if fi, err := os.Lstat(full); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if target, err := filepath.EvalSymlinks(full); err == nil {
+			return target
+		}
+	}
+	return full
+}
+
 // samePath reports whether two paths refer to the same location. Existing
-// paths are compared by identity (which also catches hard links), and
-// symlinked directories are resolved so aliases of the same file are caught.
+// paths are compared by identity (which also catches hard links), and all
+// path aliases are resolved the way the filesystem resolves them, so
+// symlinked directories and parent references through symlinks are caught.
 func samePath(a, b string) bool {
 	if fa, errA := os.Stat(a); errA == nil {
 		if fb, errB := os.Stat(b); errB == nil {
@@ -323,22 +407,7 @@ func samePath(a, b string) bool {
 			}
 		}
 	}
-	return resolvePath(a) == resolvePath(b)
-}
-
-// resolvePath resolves symlinks in a path. When the file itself does not
-// exist yet (a new output file), the deepest existing directory is resolved
-// and the base name is kept.
-func resolvePath(p string) string {
-	if rp, err := filepath.EvalSymlinks(p); err == nil {
-		return rp
-	}
-	dir, base := filepath.Split(p)
-	rp, err := filepath.EvalSymlinks(filepath.Clean(dir))
-	if err != nil {
-		return filepath.Clean(p)
-	}
-	return filepath.Join(rp, base)
+	return kernelPath(a) == kernelPath(b)
 }
 
 // run parses args, performs the merge, and returns the process exit code.

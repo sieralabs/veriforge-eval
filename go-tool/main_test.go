@@ -385,6 +385,98 @@ func TestLongOutputNameSucceeds(t *testing.T) {
 	}
 }
 
+func TestOutputSymlinkEntryReplaced(t *testing.T) {
+	base := t.TempDir()
+	workDir := filepath.Join(base, "work")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(base, "old.json")
+	leftPath := filepath.Join(base, "left.json")
+	rightPath := filepath.Join(base, "right.json")
+	for p, content := range map[string]string{
+		oldPath:   `{"old": true}`,
+		leftPath:  `{"a": 1}`,
+		rightPath: `{"b": 2}`,
+	} {
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dest := filepath.Join(workDir, "result.json")
+	if err := os.Symlink(oldPath, dest); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut strings.Builder
+	code := run([]string{"--left", leftPath, "--right", rightPath, "--output", dest}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (distinct output symlink must be replaceable)", code, exitOK)
+	}
+	info, err := os.Lstat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Error("destination symlink entry was not replaced by the merged document")
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"a":1,"b":2}`; strings.TrimSpace(string(data)) != want {
+		t.Errorf("merged file = %s, want %s", strings.TrimSpace(string(data)), want)
+	}
+	// The symlink target must be untouched.
+	oldData, err := os.ReadFile(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(oldData)) != `{"old": true}` {
+		t.Errorf("symlink target was modified: %s", oldData)
+	}
+}
+
+func TestParentRefThroughSymlinkFollowsTarget(t *testing.T) {
+	// dest = a/b/../out.json where b is a symlink to elsewhere: the ".."
+	// refers to elsewhere's parent, not the lexical parent a.
+	base := t.TempDir()
+	dirA := filepath.Join(base, "a")
+	elsewhere := filepath.Join(base, "elsewhere")
+	if err := os.Mkdir(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(dirA, "b")); err != nil {
+		t.Fatal(err)
+	}
+	leftPath := filepath.Join(base, "left.json")
+	rightPath := filepath.Join(base, "right.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := dirA + "/b/../out.json"
+	var out, errOut strings.Builder
+	code := run([]string{"--left", leftPath, "--right", rightPath, "--output", dest}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	// The resolved destination is base/out.json (parent of elsewhere), not
+	// a/out.json.
+	if _, err := os.Stat(filepath.Join(base, "out.json")); err != nil {
+		t.Errorf("merged output missing at the resolved destination: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dirA, "out.json")); err == nil {
+		t.Error("merged output was published at the lexically cleaned path a/out.json")
+	}
+}
+
 func TestOutputReplacedAtomically(t *testing.T) {
 	dir := t.TempDir()
 	leftPath := filepath.Join(dir, "left.json")
