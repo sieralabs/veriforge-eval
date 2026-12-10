@@ -41,6 +41,10 @@ The output always ends with a single newline per line.
 
 ## Exit codes
 
+These codes are produced by the built binary (`go build`). When the tool
+is launched with `go run .`, the `go run` wrapper itself reports a failed
+run as shell status 1.
+
 - `0` — success.
 - `1` — an I/O error: the input file could not be read, or the output
   could not be written (to the output file or to standard output).
