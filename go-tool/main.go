@@ -319,11 +319,16 @@ func openTempFile(root *os.Root) (string, *os.File, error) {
 }
 
 // splitPath splits p into its directory and base name without any lexical
-// cleaning: parent references must reach the filesystem as written.
+// cleaning: parent references must reach the filesystem as written. The
+// root separator of a single-component absolute path is preserved.
 func splitPath(p string) (string, string) {
 	s := filepath.ToSlash(p)
 	if i := strings.LastIndexByte(s, '/'); i >= 0 {
-		return s[:i], s[i+1:]
+		dir := s[:i]
+		if dir == "" {
+			dir = "/"
+		}
+		return dir, s[i+1:]
 	}
 	return ".", s
 }
@@ -338,7 +343,10 @@ func resolveDirPath(dir string) (string, error) {
 	if filepath.IsAbs(dir) {
 		cur = nil
 	} else {
-		wd, err := os.Getwd()
+		// syscall.Getwd returns the physical working directory without
+		// consulting the logical PWD variable, so parent references resolve
+		// against the directory the process actually runs in.
+		wd, err := syscall.Getwd()
 		if err != nil {
 			return "", err
 		}
@@ -386,7 +394,11 @@ func kernelPath(p string) string {
 	if err != nil {
 		return filepath.Clean(p)
 	}
-	full := rdir + "/" + base
+	full := rdir
+	if full != "/" {
+		full += "/"
+	}
+	full += base
 	if fi, err := os.Lstat(full); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		if target, err := filepath.EvalSymlinks(full); err == nil {
 			return target

@@ -477,6 +477,63 @@ func TestParentRefThroughSymlinkFollowsTarget(t *testing.T) {
 	}
 }
 
+func TestSplitPath(t *testing.T) {
+	cases := map[string][2]string{
+		"/out.json":   {"/", "out.json"},
+		"/a/b.json":   {"/a", "b.json"},
+		"/a/b/c.json": {"/a/b", "c.json"},
+		"a/b.json":    {"a", "b.json"},
+		"out.json":    {".", "out.json"},
+	}
+	for in, want := range cases {
+		dir, base := splitPath(in)
+		if dir != want[0] || base != want[1] {
+			t.Errorf("splitPath(%q) = (%q, %q), want (%q, %q)", in, dir, base, want[0], want[1])
+		}
+	}
+}
+
+func TestRootLevelPathResolvesToRoot(t *testing.T) {
+	if got := kernelPath("/out.json"); got != "/out.json" {
+		t.Errorf("kernelPath(\"/out.json\") = %s, want /out.json (single-component absolute path must keep the filesystem root)", got)
+	}
+}
+
+func TestResolveDirPathUsesPhysicalWorkingDirectory(t *testing.T) {
+	base := t.TempDir()
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	physical := filepath.Join(base, "physical")
+	if err := os.Mkdir(physical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "alink")
+	if err := os.Symlink(physical, link); err != nil {
+		t.Fatal(err)
+	}
+
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(wd)
+	if err := os.Chdir(physical); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a shell exporting the logical directory through PWD.
+	t.Setenv("PWD", link)
+
+	resolved, err := resolveDirPath("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != realBase {
+		t.Errorf("resolveDirPath(\"..\") = %s, want %s (parent of the physical working directory)", resolved, realBase)
+	}
+}
+
 func TestOutputReplacedAtomically(t *testing.T) {
 	dir := t.TempDir()
 	leftPath := filepath.Join(dir, "left.json")
