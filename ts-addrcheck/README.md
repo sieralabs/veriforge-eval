@@ -32,11 +32,15 @@ code stays 0.
 Only a small allowlist of schemes is accepted: `http`, `https`, `ftp`,
 `ftps`, and `mailto`, plus protocol-relative URLs (`//example.com/x`).
 Anything else — `javascript:`, `data:`, `file:`, … — is reported as
-`invalid`, so a downstream consumer can safely render a `valid url`
-verdict as a link. URLs are parsed with the WHATWG URL parser, so
-internationalized hosts (`https://münchen.de/`), IPv6 hosts
-(`https://[::1]/`), and ports are handled correctly. Email validation
-accepts Unicode letters in local parts and domains (`café@example.com`).
+`invalid`. This guarantee holds for a consumer that renders verdicts
+from an `http`/`https` page: protocol-relative URLs resolve against the
+consumer's base URL, so a consumer on another base (for example a
+locally opened `file:` report) must resolve the URL against its own
+base and enforce its scheme policy there. URLs are parsed with the
+WHATWG URL parser, so internationalized hosts (`https://münchen.de/`),
+IPv6 hosts (`https://[::1]/`), and ports are handled correctly. Email
+validation accepts Unicode letters in local parts and domains
+(`café@example.com`).
 
 ## Flags
 
