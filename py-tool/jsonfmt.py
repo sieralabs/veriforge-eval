@@ -243,20 +243,19 @@ def write_output(path, text):
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
         if existing is not None:
-            # Restore the destination's owner, group, and permissions so
-            # the replacement does not expose it to a wider audience
-            # (the temporary file is created with the process's group
-            # and a restrictive mode). If the identity cannot be
-            # restored, the error handler leaves the destination
-            # unchanged.
+            # Restore the destination's identity and access rules so the
+            # replacement does not expose it to a wider audience (the
+            # temporary file is created with the process's group and a
+            # restrictive mode). If any step cannot be completed, the
+            # error handler leaves the destination unchanged.
             os.chown(tmp_path, existing.st_uid, existing.st_gid)
-            os.chmod(tmp_path, existing.st_mode & 0o7777)
-            # Copy any extended POSIX access ACL verbatim; the mode bits
-            # above cannot represent it, and leaving it behind would
-            # grant the owning group whatever the mode bits imply. An
-            # OSError here also routes to the error handler, leaving the
-            # destination unchanged.
+            # Install any extended POSIX access ACL before applying the
+            # mode bits: the mode bits cannot represent it, and applying
+            # them first would briefly grant the owning group whatever
+            # the mask bits display. The chmod afterwards only restores
+            # the mask the ACL already carries.
             _copy_access_acl(path, tmp_path)
+            os.chmod(tmp_path, existing.st_mode & 0o7777)
         os.replace(tmp_path, path)
     except OSError as exc:
         if tmp_path is not None:
