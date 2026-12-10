@@ -142,9 +142,13 @@ class CliTests(unittest.TestCase):
             with open(out_path, "w", encoding="utf-8") as fh:
                 fh.write("{}")
             os.chmod(out_path, 0o644)
+            stat_before = os.stat(out_path)
             proc = run_cli(["--output", out_path], input_text='{"a": 1}')
             self.assertEqual(proc.returncode, 0)
-            self.assertEqual(os.stat(out_path).st_mode & 0o777, 0o644)
+            stat_after = os.stat(out_path)
+            self.assertEqual(stat_after.st_mode & 0o777, 0o644)
+            self.assertEqual(stat_after.st_uid, stat_before.st_uid)
+            self.assertEqual(stat_after.st_gid, stat_before.st_gid)
 
     def test_output_failure_cleans_up_temp_file(self):
         with tempfile.TemporaryDirectory() as tmp:
