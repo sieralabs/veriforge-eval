@@ -180,6 +180,89 @@ func TestOutputSameAsInputRefused(t *testing.T) {
 	}
 }
 
+func TestDeepConflictPathRecorded(t *testing.T) {
+	// Left and right objects nested 20 levels deep; only the leaf differs.
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	rightPath := filepath.Join(dir, "right.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a":`+strings.Repeat(`{"lvl":`, 20)+`1`+strings.Repeat(`}`, 20)+`}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightPath, []byte(`{"a":`+strings.Repeat(`{"lvl":`, 20)+`2`+strings.Repeat(`}`, 20)+`}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	code := run([]string{"--left", leftPath, "--right", rightPath, "--output", "-", "--report"}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	wantPath := "a" + strings.Repeat(".lvl", 20)
+	if !strings.Contains(errOut.String(), wantPath+": left=1 right=2") {
+		t.Errorf("report missing deep conflict path %s, got: %s", wantPath, errOut.String())
+	}
+}
+
+func TestSymlinkedOutputRefused(t *testing.T) {
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "real")
+	if err := os.Mkdir(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	docPath := filepath.Join(realDir, "doc.json")
+	otherPath := filepath.Join(dir, "other.json")
+	if err := os.WriteFile(docPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(dir, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// The output path is an alias of the input path through a symlinked
+	// directory and must be refused.
+	var out, errOut strings.Builder
+	code := run([]string{"--left", docPath, "--right", otherPath, "--output", filepath.Join(linkDir, "doc.json")}, &out, &errOut)
+	if code != exitUsage {
+		t.Errorf("exit code = %d, want %d (symlinked alias of input)", code, exitUsage)
+	}
+
+	// The output path is a new file inside a symlinked directory; this is
+	// allowed and must not be confused with the input.
+	outPath := filepath.Join(linkDir, "merged.json")
+	code = run([]string{"--left", docPath, "--right", otherPath, "--output", outPath}, &out, &errOut)
+	if code != exitOK {
+		t.Errorf("exit code = %d, want %d (new file in symlinked dir)", code, exitOK)
+	}
+	if data, err := os.ReadFile(outPath); err != nil {
+		t.Fatal(err)
+	} else if !strings.Contains(string(data), `"b":2`) {
+		t.Errorf("merged file = %s, want right-side keys", string(data))
+	}
+}
+
+func TestStdoutOutputWithDashNamedInput(t *testing.T) {
+	dir := t.TempDir()
+	dashPath := filepath.Join(dir, "-")
+	rightPath := filepath.Join(dir, "right.json")
+	if err := os.WriteFile(dashPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	code := run([]string{"--left", dashPath, "--right", rightPath, "--output", "-"}, &out, &errOut)
+	if code != exitOK {
+		t.Errorf("exit code = %d, want %d (stdout output must skip the input check)", code, exitOK)
+	}
+	if want := `{"a":1,"b":2}`; strings.TrimSpace(out.String()) != want {
+		t.Errorf("merged = %s, want %s", strings.TrimSpace(out.String()), want)
+	}
+}
+
 func TestOutputReplacedAtomically(t *testing.T) {
 	dir := t.TempDir()
 	leftPath := filepath.Join(dir, "left.json")

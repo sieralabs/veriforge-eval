@@ -15,7 +15,9 @@ result to a file or to stdout:
   values, the **right side wins** and the conflict is recorded in the
   conflict report (key path, left value, right value).
 - **Arrays**: arrays are **replaced wholesale** by the right side; the left
-  array is never merged element by element.
+  array is never merged element by element, and no conflict entry is
+  recorded for this replacement, even when the left side holds a different
+  type (object or scalar) under the same key.
 - **Keys present only on one side** are carried through to the merged
   document unchanged.
 

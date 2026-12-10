@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -46,19 +47,34 @@ func (r *report) add(path string, left, right any) {
 
 func (r *report) len() int { return len(r.entries) }
 
-// joinKey builds a dotted key path for the conflict report.
-func joinKey(path, key string) string {
-	if path == "" {
-		return key
+// pathNode is a linked-list key path. The full dotted path is built only
+// when a conflict is recorded, so deep merges do not copy the complete
+// path string at every level.
+type pathNode struct {
+	parent *pathNode
+	key    string
+}
+
+// String renders the node chain as a dotted key path.
+func (n *pathNode) String() string {
+	if n == nil {
+		return ""
 	}
-	return path + "." + key
+	var parts []string
+	for c := n; c != nil; c = c.parent {
+		parts = append(parts, c.key)
+	}
+	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
+		parts[i], parts[j] = parts[j], parts[i]
+	}
+	return strings.Join(parts, ".")
 }
 
 // mergeValues merges a left and right value found under the same key path.
 // Objects merge recursively, arrays are replaced by the right side, and for
 // any other difference the right side wins and a conflict is recorded.
 // Decoded JSON documents are acyclic, so the recursion always terminates.
-func mergeValues(path string, left, right any, rep *report) any {
+func mergeValues(path *pathNode, left, right any, rep *report) any {
 	leftObj, leftIsObj := left.(map[string]any)
 	rightObj, rightIsObj := right.(map[string]any)
 	if leftIsObj && rightIsObj {
@@ -68,7 +84,7 @@ func mergeValues(path string, left, right any, rep *report) any {
 		}
 		for k, v := range rightObj {
 			if lv, ok := out[k]; ok {
-				out[k] = mergeValues(joinKey(path, k), lv, v, rep)
+				out[k] = mergeValues(&pathNode{parent: path, key: k}, lv, v, rep)
 			} else {
 				out[k] = v
 			}
@@ -85,13 +101,13 @@ func mergeValues(path string, left, right any, rep *report) any {
 		return right
 	}
 
-	rep.add(path, left, right)
+	rep.add(path.String(), left, right)
 	return right
 }
 
 // mergeDocs merges two parsed top-level JSON documents.
 func mergeDocs(left, right any, rep *report) any {
-	return mergeValues("", left, right, rep)
+	return mergeValues(nil, left, right, rep)
 }
 
 // valueEqual reports whether two decoded values are equal. Integers and
@@ -218,14 +234,33 @@ func writeOutput(dest string, data []byte, stdout io.Writer) error {
 	return nil
 }
 
-// samePath reports whether two file paths refer to the same location.
+// samePath reports whether two paths refer to the same location. Existing
+// paths are compared by identity (which also catches hard links), and
+// symlinked directories are resolved so aliases of the same file are caught.
 func samePath(a, b string) bool {
-	absA, errA := filepath.Abs(a)
-	absB, errB := filepath.Abs(b)
-	if errA != nil || errB != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
+	if fa, errA := os.Stat(a); errA == nil {
+		if fb, errB := os.Stat(b); errB == nil {
+			if os.SameFile(fa, fb) {
+				return true
+			}
+		}
 	}
-	return absA == absB
+	return resolvePath(a) == resolvePath(b)
+}
+
+// resolvePath resolves symlinks in a path. When the file itself does not
+// exist yet (a new output file), the deepest existing directory is resolved
+// and the base name is kept.
+func resolvePath(p string) string {
+	if rp, err := filepath.EvalSymlinks(p); err == nil {
+		return rp
+	}
+	dir, base := filepath.Split(p)
+	rp, err := filepath.EvalSymlinks(filepath.Clean(dir))
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(rp, base)
 }
 
 // run parses args, performs the merge, and returns the process exit code.
@@ -252,8 +287,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	// Writing the merge result over an input would destroy the original
-	// document, so refuse instead of losing it.
-	if samePath(*output, *leftFile) || samePath(*output, *rightFile) {
+	// document, so refuse instead of losing it. Stdout is never an input.
+	if *output != "-" && (samePath(*output, *leftFile) || samePath(*output, *rightFile)) {
 		fmt.Fprintln(stderr, "output path must differ from the input paths")
 		return exitUsage
 	}
