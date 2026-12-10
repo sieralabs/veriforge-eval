@@ -179,6 +179,32 @@ function openStream(target: URL, deadline: number): Promise<http.IncomingMessage
   });
 }
 
+// Open a staging file for the download. The file is created exclusively
+// (never following a pre-existing entry or symlink) with the destination's
+// mode when it already exists, or 0o600 otherwise, so downloaded bytes are
+// never exposed broader than the destination they replace.
+export function createPartStream(dest: string): { out: fs.WriteStream; part: string } {
+  const dir = path.dirname(dest);
+  const base = path.basename(dest);
+  let mode = 0o600;
+  try {
+    mode = fs.statSync(dest).mode & 0o777;
+  } catch {
+    // Destination does not exist yet; stage privately.
+  }
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate = path.join(dir, `.${base}.fetchfile-${process.pid}-${attempt}.part`);
+    try {
+      const fd = fs.openSync(candidate, "wx", mode);
+      return { out: fs.createWriteStream(candidate, { fd }), part: candidate };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new DownloadError(`cannot create a staging file in ${dir}: ${(lastErr as Error).message}`);
+}
+
 function consumeBody(
   res: http.IncomingMessage,
   finalUrl: string,
@@ -208,9 +234,13 @@ function consumeBody(
       res.destroy();
       if (toStdout) {
         process.stdout.removeListener("error", onStdoutError);
-      } else {
-        out?.destroy();
-        if (part !== undefined) fs.promises.unlink(part).catch(() => undefined);
+      } else if (out !== undefined) {
+        // The staged part file is removed only after the stream is fully
+        // closed, so an open that completes late still gets cleaned up.
+        out.destroy();
+        out.once("close", () => {
+          if (part !== undefined) fs.promises.unlink(part).catch(() => undefined);
+        });
       }
       reject(err);
     };
@@ -228,11 +258,14 @@ function consumeBody(
       // Stage the write in a sibling part-file and rename it into place once
       // the body completed, so a failed download never truncates an existing
       // destination.
-      part = path.join(
-        path.dirname(dest),
-        `.${path.basename(dest)}.fetchfile-${process.pid}.part`
-      );
-      out = fs.createWriteStream(part, { flags: "w" });
+      try {
+        const staged = createPartStream(dest);
+        out = staged.out;
+        part = staged.part;
+      } catch (err) {
+        reject(err instanceof DownloadError ? err : new DownloadError((err as Error).message));
+        return;
+      }
       out.on("error", (err) => fail(new DownloadError(`cannot write ${dest}: ${err.message}`)));
     }
 
@@ -252,14 +285,20 @@ function consumeBody(
           fail(new DownloadError(`cannot write ${dest}: ${err.message}`));
           return;
         }
+        // All bytes are on disk: stop the deadline so a timeout can no
+        // longer preempt the rename that commits the destination.
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
         fs.rename(part as string, dest, (renameErr) => {
           if (settled) return;
+          settled = true;
           if (renameErr) {
-            fail(new DownloadError(`cannot write ${dest}: ${renameErr.message}`));
+            if (part !== undefined) fs.promises.unlink(part).catch(() => undefined);
+            reject(new DownloadError(`cannot write ${dest}: ${renameErr.message}`));
             return;
           }
-          settled = true;
-          if (timer !== undefined) clearTimeout(timer);
           resolve({ bytes, finalUrl });
         });
       });
@@ -274,7 +313,11 @@ function consumeBody(
       }
       const stream: NodeJS.WritableStream = toStdout ? process.stdout : (out as fs.WriteStream);
       pendingWrites++;
-      const writable = stream.write(chunk, () => {
+      const writable = stream.write(chunk, (err?: Error | null) => {
+        if (err) {
+          fail(new DownloadError(`cannot write to ${toStdout ? "stdout" : dest}: ${err.message}`));
+          return;
+        }
         pendingWrites--;
         if (toStdout && sourceEnded && pendingWrites === 0) finishStdout();
       });

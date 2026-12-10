@@ -80,5 +80,5 @@ fetchfile http://example.com/blob --output blob.bin --timeout 2000 --max-bytes 1
 | Code | Meaning                             |
 | ---- | ----------------------------------- |
 | 0    | Success                            |
-| 1    | Download or HTTP error (timeout, too many redirects, disallowed or invalid redirect target, HTTP >= 400, `--max-bytes` exceeded, connection failure) |
-| 2    | Bad flags or usage error (unknown flags, non-numeric limits, invalid URL, non-http(s) scheme, credentials over http, bad `--output` path) |
+| 1    | Download or local-write error (timeout, too many redirects, disallowed or invalid redirect target, HTTP >= 400, `--max-bytes` exceeded, connection failure, failure to open or rename the staging file, e.g. when the output parent directory is missing) |
+| 2    | Usage error (unknown flags, non-numeric limits, invalid URL, non-http(s) scheme, credentials over http, `--output` that is empty, contains null bytes, or is a directory) |

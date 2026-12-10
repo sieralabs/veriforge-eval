@@ -11,6 +11,7 @@ import {
   normalizeTarget,
   redactUrl,
   resolveDestination,
+  createPartStream,
   UsageError,
   DEFAULT_TIMEOUT_MS,
   MAX_REDIRECTS,
@@ -352,6 +353,38 @@ test("redactUrl strips userinfo from URLs used in output", () => {
     "https://example.com/f?q=1#frag"
   );
   assert.equal(redactUrl(new URL("http://example.com/f")).href, "http://example.com/f");
+});
+
+test("createPartStream never follows a pre-existing staging entry", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fetchfile-stage-"));
+  const dest = path.join(dir, "out.bin");
+  const canary = path.join(dir, "canary.txt");
+  fs.writeFileSync(canary, "do not touch");
+  // Occupy the first predictable staging name with a symlink to the canary.
+  fs.symlinkSync(canary, path.join(dir, `.out.bin.fetchfile-${process.pid}-0.part`));
+  const { out, part } = createPartStream(dest);
+  assert.ok(!part.endsWith(`fetchfile-${process.pid}-0.part`), part);
+  await new Promise<void>((resolve) => out.end(() => resolve()));
+  assert.equal(fs.readFileSync(canary, "utf8"), "do not touch");
+  assert.equal(fs.readFileSync(part, "utf8"), "");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("createPartStream stages privately and preserves destination modes", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fetchfile-stage-"));
+  const dest = path.join(dir, "out.bin");
+  // No destination yet: staging defaults to owner-only.
+  const first = createPartStream(dest);
+  const firstMode = fs.statSync(first.part).mode & 0o777;
+  assert.equal(firstMode, 0o600);
+  await new Promise<void>((resolve) => first.out.end(() => resolve()));
+  // Existing destination with stricter bits: staging inherits them.
+  fs.writeFileSync(dest, "existing");
+  fs.chmodSync(dest, 0o400);
+  const second = createPartStream(dest);
+  assert.equal(fs.statSync(second.part).mode & 0o777, 0o400);
+  await new Promise<void>((resolve) => second.out.end(() => resolve()));
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("exits 2 on usage errors", async () => {
