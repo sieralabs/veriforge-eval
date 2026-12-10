@@ -245,6 +245,13 @@ func writeOutput(dest string, data []byte, inputs []string, stdout io.Writer) er
 		return err
 	}
 	defer root.Close()
+	// Re-validate the alias rules against the directory that was actually
+	// opened: the startup check ran against the supplied path, and a parent
+	// directory redirected in between must not be able to select an input
+	// entry as the output.
+	if outputAliasesInput(joinRoot(resolvedDir, base), inputs) {
+		return errors.New("output path must differ from the input paths")
+	}
 	if err := checkDestination(root, base, inputs); err != nil {
 		return err
 	}
@@ -496,22 +503,12 @@ func resolveDir(dir string, budget *int, expanded *[]string) (string, error) {
 // component, and returns the resolved absolute path. When resolution
 // fails, a lexically cleaned fallback is returned.
 func kernelPath(p string) string {
-	dir, base := splitPath(p)
-	rdir, err := resolveDirPath(dir)
+	var expanded []string
+	resolved, err := resolvePathRecording(p, &expanded)
 	if err != nil {
 		return filepath.Clean(p)
 	}
-	full := rdir
-	if full != "/" {
-		full += "/"
-	}
-	full += base
-	if fi, err := os.Lstat(full); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		if target, err := filepath.EvalSymlinks(full); err == nil {
-			return target
-		}
-	}
-	return full
+	return resolved
 }
 
 // samePath reports whether two paths refer to the same location. Existing
@@ -575,7 +572,8 @@ func sameSymlinkEntry(dest, in string) bool {
 }
 
 // inputTraverses reports whether the input path resolves through the symlink
-// entry named by dest. Replacing that entry would change what the input path
+// entry named by dest — including the input's own final component and every
+// link in its chain. Replacing that entry would change what the input path
 // reads on the next run, so it is refused even though the input file itself
 // is left intact.
 func inputTraverses(dest, in string) bool {
@@ -585,9 +583,8 @@ func inputTraverses(dest, in string) bool {
 		return false
 	}
 	entry := joinRoot(rdir, destBase)
-	inDir, _ := splitPath(in)
 	var expanded []string
-	if _, err := resolveDirRecording(inDir, &expanded); err != nil {
+	if _, err := resolvePathRecording(in, &expanded); err != nil {
 		return false
 	}
 	for _, e := range expanded {
@@ -596,6 +593,45 @@ func inputTraverses(dest, in string) bool {
 		}
 	}
 	return false
+}
+
+// resolvePathRecording resolves a complete path, following the final
+// component through symlink chains, and records every symlink entry it
+// expands.
+func resolvePathRecording(p string, expanded *[]string) (string, error) {
+	budget := symlinkLimit
+	return resolvePath(p, &budget, expanded)
+}
+
+// resolvePath implements resolvePathRecording with a shared expansion
+// budget. A final component that does not exist resolves as far as its
+// directory.
+func resolvePath(p string, budget *int, expanded *[]string) (string, error) {
+	dir, base := splitPath(p)
+	rdir, err := resolveDir(dir, budget, expanded)
+	if err != nil {
+		return "", err
+	}
+	full := joinRoot(rdir, base)
+	fi, err := os.Lstat(full)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return full, nil
+	}
+	*budget--
+	if *budget < 0 {
+		return "", fmt.Errorf("resolve %s: too many levels of symbolic links", full)
+	}
+	*expanded = append(*expanded, full)
+	target, err := os.Readlink(full)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(target) {
+		// A relative link target is resolved against the directory
+		// containing the link.
+		target = joinRoot(rdir, target)
+	}
+	return resolvePath(target, budget, expanded)
 }
 
 // joinRoot joins a resolved directory with a base name without doubling the

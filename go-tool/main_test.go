@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -888,6 +889,60 @@ func TestInputThroughOutputSymlinkRefused(t *testing.T) {
 	}
 	if strings.TrimSpace(string(inData)) != `{"a": 1}` {
 		t.Errorf("input document changed: %s", inData)
+	}
+}
+
+func TestInputChainThroughOutputSymlinkRefused(t *testing.T) {
+	// in.json -> out.json -> data.json: the input resolves through the
+	// output symlink entry, including via the input's own final component.
+	base := t.TempDir()
+	dataPath := filepath.Join(base, "data.json")
+	otherPath := filepath.Join(base, "other.json")
+	if err := os.WriteFile(dataPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inLink := filepath.Join(base, "in.json")
+	outLink := filepath.Join(base, "out.json")
+	if err := os.Symlink(dataPath, outLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outLink, inLink); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut strings.Builder
+	code := run([]string{"--left", inLink, "--right", otherPath, "--output", outLink}, &out, &errOut)
+	if code != exitUsage {
+		t.Errorf("exit code = %d, want %d (input chain resolves through the output symlink)", code, exitUsage)
+	}
+	if fi, err := os.Lstat(outLink); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("output symlink entry was replaced despite the input chain")
+	}
+}
+
+func TestWriteOutputRefusesInputSymlinkDirectly(t *testing.T) {
+	// The publication path itself re-validates the alias rules against the
+	// opened directory, so an aliased destination is refused even when the
+	// caller bypasses the startup check.
+	base := t.TempDir()
+	dataPath := filepath.Join(base, "data.json")
+	if err := os.WriteFile(dataPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inLink := filepath.Join(base, "in-link.json")
+	if err := os.Symlink(dataPath, inLink); err != nil {
+		t.Fatal(err)
+	}
+
+	err := writeOutput(inLink, []byte(`{"merged": true}`), []string{inLink}, io.Discard)
+	if err == nil {
+		t.Error("expected refusal when the destination is an input symlink entry")
+	}
+	if fi, statErr := os.Lstat(inLink); statErr != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("input symlink entry was replaced by the direct publication call")
 	}
 }
 
