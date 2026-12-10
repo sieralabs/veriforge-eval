@@ -249,18 +249,7 @@ def test_output_file_replaces_existing_destination(tmp_path, capsys):
     assert "OLD PAGE" not in page
 
 
-def test_output_file_preserves_destination_mode(tmp_path):
-    csv_path = write_csv(tmp_path, "A,B\n1,2\n")
-    out_path = tmp_path / "out.html"
-    out_path.write_text("OLD", encoding="utf-8")
-    out_path.chmod(0o600)
-    code = main(["--input", csv_path, "--output", str(out_path)])
-    assert code == 0
-    assert stat.S_IMODE(out_path.stat().st_mode) == 0o600
-    assert "<td>2</td>" in out_path.read_text(encoding="utf-8")
-
-
-def test_new_output_file_is_private(tmp_path):
+def test_output_file_is_private(tmp_path):
     csv_path = write_csv(tmp_path, "A,B\n1,2\n")
     out_path = tmp_path / "out.html"
     code = main(["--input", csv_path, "--output", str(out_path)])
@@ -268,32 +257,15 @@ def test_new_output_file_is_private(tmp_path):
     assert stat.S_IMODE(out_path.stat().st_mode) == 0o600
 
 
-def test_staged_file_stays_private_until_publication(tmp_path, monkeypatch):
+def test_overwritten_output_becomes_private(tmp_path):
     csv_path = write_csv(tmp_path, "A,B\n1,2\n")
     out_path = tmp_path / "out.html"
     out_path.write_text("OLD", encoding="utf-8")
     out_path.chmod(0o644)
-    modes_at_write = []
-    real_fdopen = os.fdopen
-
-    def spy_fdopen(fd, *args, **kwargs):
-        handle = real_fdopen(fd, *args, **kwargs)
-        real_write = handle.write
-
-        def write(text):
-            modes_at_write.append(stat.S_IMODE(os.fstat(fd).st_mode))
-            return real_write(text)
-
-        handle.write = write
-        return handle
-
-    monkeypatch.setattr(os, "fdopen", spy_fdopen)
     code = main(["--input", csv_path, "--output", str(out_path)])
     assert code == 0
-    # Private (0600) while the staged data is being written...
-    assert modes_at_write and all(m == 0o600 for m in modes_at_write)
-    # ...and the published file carries the destination's original mode.
-    assert stat.S_IMODE(out_path.stat().st_mode) == 0o644
+    assert stat.S_IMODE(out_path.stat().st_mode) == 0o600
+    assert "<td>2</td>" in out_path.read_text(encoding="utf-8")
 
 
 def test_stdout_write_failure_exits_2(tmp_path):

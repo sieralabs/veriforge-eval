@@ -23,7 +23,6 @@ import csv
 import html
 import os
 import re
-import stat
 import sys
 import tempfile
 
@@ -169,28 +168,20 @@ def write_file(path, page):
     name the same path). Render to a temporary file in the destination
     directory first and rename it into place.
 
-    Permissions: the staged file stays private (mkstemp creates it with
-    mode 0600) until its data is complete; the destination's current
-    mode is then carried over, applied to the open file descriptor
-    rather than by pathname. A new destination therefore stays private
-    instead of inheriting a umask-derived mode.
+    Permissions: both the staged file and the published report are
+    private (mkstemp creates the staged file with mode 0600 and no mode
+    is copied onto it). Nothing is ever exposed to other local users,
+    and no destination's group or umask-derived access is silently
+    widened or carried over. Broader access is an explicit policy:
+    chmod the published file afterwards if it is needed.
     """
     directory = os.path.dirname(os.path.abspath(path))
-    try:
-        dest_mode = stat.S_IMODE(os.stat(path).st_mode)
-    except OSError:
-        dest_mode = None
     tmp_fd, tmp_path = tempfile.mkstemp(
         dir=directory, prefix=".csvhtml-", suffix=".tmp"
     )
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
             handle.write(page)
-            handle.flush()
-            # Apply the destination's mode only after the data is on
-            # disk, so the staged file stays private while writing.
-            if dest_mode is not None:
-                os.fchmod(tmp_fd, dest_mode)
         os.replace(tmp_path, path)
     except BaseException:
         with contextlib.suppress(OSError):

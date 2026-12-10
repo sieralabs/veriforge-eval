@@ -35,6 +35,8 @@ python3 csvhtml.py --input links.csv --linkify
 
 Cell values and the page title are HTML-escaped before insertion, so CSV content that looks like markup is displayed as literal text instead of being executed by the browser. Malformed CSV (for example, an unterminated quoted field) is rejected with exit code `1` instead of being silently accepted.
 
+Output files written with `--output` are created private (mode `0600`) and replace their destination atomically, so a failed write never truncates the previous file. Broader access is deliberate: run `chmod` on the published file if others need to read it.
+
 ## Exit codes
 
 | Code | Meaning |
