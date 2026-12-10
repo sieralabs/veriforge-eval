@@ -216,7 +216,13 @@ def write_output(path, text):
         except OSError:
             existing = None
         if existing is not None:
-            os.chown(tmp_path, existing.st_uid, existing.st_gid)
+            # Preserve the destination's Unix ownership where the
+            # platform supports it. os.chown does not exist everywhere
+            # (e.g. not on Windows), and there st_gid carries no
+            # meaningful group identity, so restoring the permission
+            # bits alone is correct on such platforms.
+            if hasattr(os, "chown"):
+                os.chown(tmp_path, existing.st_uid, existing.st_gid)
             os.chmod(tmp_path, existing.st_mode & 0o7777)
         os.replace(tmp_path, path)
     except OSError as exc:

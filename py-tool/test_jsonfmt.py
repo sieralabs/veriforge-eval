@@ -234,5 +234,22 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(proc.stdout, "-0\n")
 
 
+class WriteOutputTests(unittest.TestCase):
+    """Unit tests for the output writer."""
+
+    def test_write_output_without_chown_support(self):
+        # Simulate platforms where os.chown does not exist (Windows).
+        real_chown = os.chown
+        try:
+            del os.chown
+            with tempfile.TemporaryDirectory() as tmp:
+                out_path = os.path.join(tmp, "out.json")
+                jsonfmt.write_output(out_path, "{}")
+                with open(out_path, "r", encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "{}")
+        finally:
+            os.chown = real_chown
+
+
 if __name__ == "__main__":
     unittest.main()
