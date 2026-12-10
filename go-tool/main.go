@@ -58,14 +58,17 @@ type pathNode struct {
 	key    string
 }
 
-// String renders the node chain as a dotted key path.
+// String renders the node chain as a dotted key path. Each key is
+// JSON-quoted, so keys containing newlines or dots cannot forge or blur the
+// reported path.
 func (n *pathNode) String() string {
 	if n == nil {
 		return ""
 	}
 	var parts []string
 	for c := n; c != nil; c = c.parent {
-		parts = append(parts, c.key)
+		q, _ := json.Marshal(c.key)
+		parts = append(parts, string(q))
 	}
 	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
 		parts[i], parts[j] = parts[j], parts[i]
@@ -139,16 +142,16 @@ func asFloat(v any) (float64, bool) {
 }
 
 // normalizeNumbers converts decoded json.Number values to int64 when the
-// value is an exact integer and to float64 otherwise, so large integers keep
-// their exact value through the merge and the merged output.
+// value is an exact integer, so adjacent large integers compare exactly and
+// survive the merge unchanged. Every other number keeps its original literal:
+// converting through float64 would round high-precision decimals and
+// out-of-range integers before they are carried through to the merged
+// output.
 func normalizeNumbers(v any) any {
 	switch t := v.(type) {
 	case json.Number:
 		if i, err := strconv.ParseInt(t.String(), 10, 64); err == nil {
 			return i
-		}
-		if f, err := t.Float64(); err == nil {
-			return f
 		}
 		return t
 	case map[string]any:
@@ -250,22 +253,36 @@ func writeOutput(dest string, data []byte, inputs []string, stdout io.Writer) er
 	if err != nil {
 		return err
 	}
-	published := false
+	// The staging entry is removed only while it still names the staged
+	// file, so an entry swapped in by another participant is left alone.
+	// After a successful publish the descriptor is closed and the removal
+	// is skipped.
 	defer func() {
-		if !published {
-			f.Close()
-			root.Remove(tmpName)
-		}
+		f.Close()
+		removeStaging(root, f, tmpName)
 	}()
 
 	if _, err := f.Write(data); err != nil {
 		return err
 	}
-	if err := publishStaged(root, f, tmpName, base); err != nil {
-		return err
+	return publishStaged(root, f, tmpName, base)
+}
+
+// removeStaging removes the staging entry when it still names the staged
+// file. Once the descriptor is closed there is nothing left to compare and
+// the removal is skipped.
+func removeStaging(root *os.Root, f *os.File, tmpName string) {
+	staged, err := f.Stat()
+	if err != nil {
+		return
 	}
-	published = true
-	return nil
+	named, err := root.Lstat(tmpName)
+	if err != nil {
+		return
+	}
+	if os.SameFile(staged, named) {
+		root.Remove(tmpName)
+	}
 }
 
 // publishStaged fixes the permissions on the open staging descriptor, then
@@ -495,26 +512,43 @@ func samePath(a, b string) bool {
 // outputAliasesInput reports whether publishing to dest would overwrite an
 // input document. The destination is refused when it names the same
 // directory entry as an input, even when that entry is a symlink: publishing
-// would replace the input's own entry. When the destination's final component
-// is a distinct symlink entry, its target is never touched by the rename, so
-// a destination pointing at an input document is allowed; aliases through
-// symlinked parent directories are still caught.
+// would replace the input's own entry. A distinct symlink entry pointing at
+// an input document is allowed, since the rename replaces the entry and
+// never touches the target; a hard link to an input symlink is also a
+// distinct entry. Aliases through symlinked parent directories are caught.
 func outputAliasesInput(dest string, inputs []string) bool {
 	destFi, destErr := os.Lstat(dest)
+	destIsSymlink := destErr == nil && destFi.Mode()&os.ModeSymlink != 0
 	for _, in := range inputs {
+		if destIsSymlink {
+			if sameSymlinkEntry(dest, in) {
+				return true
+			}
+			continue
+		}
 		if destErr == nil {
 			if inFi, err := os.Lstat(in); err == nil && os.SameFile(destFi, inFi) {
 				return true
 			}
-		}
-		if destErr == nil && destFi.Mode()&os.ModeSymlink != 0 {
-			continue
 		}
 		if samePath(dest, in) {
 			return true
 		}
 	}
 	return false
+}
+
+// sameSymlinkEntry reports whether dest and in name the same symlink
+// directory entry: the same resolved parent directory and the same base
+// name. Inode identity is not used, because on filesystems that support it,
+// a hard link to a symlink is a distinct entry with the same inode.
+func sameSymlinkEntry(dest, in string) bool {
+	destDir, destBase := splitPath(dest)
+	inDir, inBase := splitPath(in)
+	if destBase != inBase {
+		return false
+	}
+	return samePath(destDir, inDir)
 }
 
 // run parses args, performs the merge, and returns the process exit code.

@@ -48,7 +48,7 @@ func TestRightSideWinsOnScalarConflict(t *testing.T) {
 	if !strings.Contains(strings.TrimSpace(out), `"a":9`) {
 		t.Errorf("merged = %s, want right value 9 for key a", out)
 	}
-	if !strings.Contains(stderr, "a: left=1 right=9") {
+	if !strings.Contains(stderr, `"a": left=1 right=9`) {
 		t.Errorf("report missing conflict entry, got: %s", stderr)
 	}
 }
@@ -96,7 +96,7 @@ func TestDeepMergeKeepsLeftOnlyNestedKeys(t *testing.T) {
 	if want := `{"a":{"x":1,"y":3}}`; strings.TrimSpace(out) != want {
 		t.Errorf("merged = %s, want %s", strings.TrimSpace(out), want)
 	}
-	if !strings.Contains(stderr, "a.y: left=2 right=3") {
+	if !strings.Contains(stderr, `"a"."y": left=2 right=3`) {
 		t.Errorf("report missing nested conflict entry, got: %s", stderr)
 	}
 }
@@ -113,7 +113,7 @@ func TestNonASCIIKeysPreserved(t *testing.T) {
 	if !strings.Contains(merged, `"résumé":true`) {
 		t.Errorf("merged = %s, want key résumé preserved", merged)
 	}
-	if !strings.Contains(stderr, "café: left=1 right=2") {
+	if !strings.Contains(stderr, `"café": left=1 right=2`) {
 		t.Errorf("report missing conflict on key café, got: %s", stderr)
 	}
 }
@@ -199,8 +199,8 @@ func TestDeepConflictPathRecorded(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("exit code = %d, want %d", code, exitOK)
 	}
-	wantPath := "a" + strings.Repeat(".lvl", 20)
-	if !strings.Contains(errOut.String(), wantPath+": left=1 right=2") {
+	wantPath := `"a"` + strings.Repeat(`."lvl"`, 20)
+	if !strings.Contains(errOut.String(), wantPath+`: left=1 right=2`) {
 		t.Errorf("report missing deep conflict path %s, got: %s", wantPath, errOut.String())
 	}
 }
@@ -744,6 +744,106 @@ func TestStagingEntrySwapRefusesToPublish(t *testing.T) {
 	}
 }
 
+func TestOutputHardLinkToInputSymlinkAllowed(t *testing.T) {
+	// A hard link to an input symlink is a distinct directory entry with
+	// the same inode: it must stay replaceable even though Lstat identity
+	// matches.
+	base := t.TempDir()
+	target := filepath.Join(base, "doc.json")
+	otherPath := filepath.Join(base, "other.json")
+	if err := os.WriteFile(target, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inLink := filepath.Join(base, "in-link.json")
+	if err := os.Symlink(target, inLink); err != nil {
+		t.Fatal(err)
+	}
+	outLink := filepath.Join(base, "out-link.json")
+	if err := os.Link(inLink, outLink); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut strings.Builder
+	code := run([]string{"--left", inLink, "--right", otherPath, "--output", outLink}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (hard link to an input symlink is a distinct entry)", code, exitOK)
+	}
+	if fi, err := os.Lstat(inLink); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("input symlink entry was modified")
+	}
+	data, err := os.ReadFile(outLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"a":1,"b":2}`; strings.TrimSpace(string(data)) != want {
+		t.Errorf("merged file = %s, want %s", strings.TrimSpace(string(data)), want)
+	}
+}
+
+func TestOutOfRangeNumbersPreservedVerbatim(t *testing.T) {
+	// Numbers that are not exact int64 values keep their original literal;
+	// rounding before publication would violate the carry-through contract.
+	code, out, _ := runCLI(t, `{"big": 99999999999999999999, "prec": 3.141592653589793238}`, `{"other": 1}`)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	merged := strings.TrimSpace(out)
+	for _, want := range []string{
+		`"big":99999999999999999999`,
+		`"prec":3.141592653589793238`,
+	} {
+		if !strings.Contains(merged, want) {
+			t.Errorf("merged = %s, want %s preserved verbatim", merged, want)
+		}
+	}
+}
+
+func TestRemoveStagingSkipsSwappedEntry(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	// A staging entry that was swapped for a different file is left alone.
+	tmpName, f, err := openTempFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(`{"staged": true}`)); err != nil {
+		t.Fatal(err)
+	}
+	other, err := root.OpenFile("other", os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Write([]byte(`{"intruder": true}`)); err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	if err := root.Rename("other", tmpName); err != nil {
+		t.Fatal(err)
+	}
+	removeStaging(root, f, tmpName)
+	if _, err := root.Lstat(tmpName); err != nil {
+		t.Error("abort cleanup removed a staging entry that was swapped in by someone else")
+	}
+
+	// A staging entry that still names the staged file is removed.
+	tmpName2, f2, err := openTempFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeStaging(root, f2, tmpName2)
+	if _, err := root.Lstat(tmpName2); err == nil {
+		t.Error("stale staging entry left behind")
+	}
+}
+
 func TestOutputReplacedAtomically(t *testing.T) {
 	dir := t.TempDir()
 	leftPath := filepath.Join(dir, "left.json")
@@ -797,7 +897,7 @@ func TestScalarTypeConflictReported(t *testing.T) {
 	if !strings.Contains(strings.TrimSpace(out), `"name":"prod"`) {
 		t.Errorf("merged = %s, want right value prod for key name", out)
 	}
-	if !strings.Contains(stderr, `name: left=1 right="prod"`) {
+	if !strings.Contains(stderr, `"name": left=1 right="prod"`) {
 		t.Errorf("report missing type conflict entry, got: %s", stderr)
 	}
 }
@@ -817,7 +917,7 @@ func TestTypeMismatchRightWins(t *testing.T) {
 	if !strings.Contains(strings.TrimSpace(out), `"a":2`) {
 		t.Errorf("merged = %s, want scalar 2 for key a", out)
 	}
-	if !strings.Contains(stderr, "a: left=") {
+	if !strings.Contains(stderr, `"a": left=`) {
 		t.Errorf("report missing type mismatch entry, got: %s", stderr)
 	}
 }

@@ -55,7 +55,7 @@ Override file `right.json`:
 ```
 $ jsonmerge --left left.json --right right.json --output merged.json --report
 conflicts: 1
-  server.port: left=80 right=8080
+  "server"."port": left=80 right=8080
 ```
 
 `merged.json`:
