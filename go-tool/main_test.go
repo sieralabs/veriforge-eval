@@ -285,6 +285,106 @@ func TestReportWriteErrorExitsOne(t *testing.T) {
 	}
 }
 
+func TestOutputToDirectoryFails(t *testing.T) {
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	rightPath := filepath.Join(dir, "right.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A directory with a trailing slash would previously be split so that
+	// the base name matched a file inside it; both forms must be refused.
+	for _, dest := range []string{dir, dir + string(os.PathSeparator)} {
+		var out, errOut strings.Builder
+		code := run([]string{"--left", leftPath, "--right", rightPath, "--output", dest}, &out, &errOut)
+		if code != exitError {
+			t.Errorf("output %s: exit code = %d, want %d", dest, code, exitError)
+		}
+	}
+}
+
+func TestDirectoryDestinationSpareSiblingNamedLikeBase(t *testing.T) {
+	// Input file named like its parent directory; the directory used to be
+	// split into (dir, base) so the rename overwrote the input.
+	base := t.TempDir()
+	outDir := filepath.Join(base, "out")
+	if err := os.Mkdir(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inPath := filepath.Join(outDir, "out")
+	otherPath := filepath.Join(base, "other.json")
+	if err := os.WriteFile(inPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut strings.Builder
+	code := run([]string{"--left", inPath, "--right", otherPath, "--output", outDir + string(os.PathSeparator)}, &out, &errOut)
+	if code != exitError {
+		t.Errorf("exit code = %d, want %d (directory destination)", code, exitError)
+	}
+	after, err := os.ReadFile(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Errorf("input file was overwritten: before=%s after=%s", before, after)
+	}
+}
+
+func TestCheckDestinationRefusesInputEntry(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "doc.json")
+	if err := os.WriteFile(inPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	if err := checkDestination(root, "doc.json", []string{inPath}); err == nil {
+		t.Error("expected refusal when the destination entry is an input file")
+	}
+	if err := checkDestination(root, "other.json", []string{inPath}); err != nil {
+		t.Errorf("unexpected error for a distinct destination: %v", err)
+	}
+}
+
+func TestLongOutputNameSucceeds(t *testing.T) {
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	rightPath := filepath.Join(dir, "right.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A 250-byte base name is valid on common filesystems (NAME_MAX 255);
+	// staging must not lengthen the name past the limit.
+	long := strings.Repeat("m", 250) + ".json"
+	var out, errOut strings.Builder
+	code := run([]string{"--left", leftPath, "--right", rightPath, "--output", filepath.Join(dir, long)}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	if _, err := os.Stat(filepath.Join(dir, long)); err != nil {
+		t.Errorf("output file missing: %v", err)
+	}
+}
+
 func TestOutputReplacedAtomically(t *testing.T) {
 	dir := t.TempDir()
 	leftPath := filepath.Join(dir, "left.json")

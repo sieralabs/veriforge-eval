@@ -211,13 +211,18 @@ func writeReport(w io.Writer, rep *report) error {
 // "-". The document is staged in a temporary file next to dest and renamed
 // into place, so an interrupted write never truncates a previously good
 // output, and new files are created with owner-only permissions. Staging and
-// the rename are bound to the destination directory opened here, so a later
-// change to a symlinked parent cannot redirect the publication away from
-// the directory that the input-alias check validated.
-func writeOutput(dest string, data []byte, stdout io.Writer) error {
+// the rename are bound to the destination directory opened here, and the
+// destination entry is re-validated through that directory against the input
+// files, so a symlinked parent changed after the initial alias check cannot
+// redirect the publication onto an input file.
+func writeOutput(dest string, data []byte, inputs []string, stdout io.Writer) error {
 	if dest == "-" {
 		_, err := stdout.Write(data)
 		return err
+	}
+
+	if fi, err := os.Stat(dest); err == nil && fi.IsDir() {
+		return fmt.Errorf("output path %s is a directory", dest)
 	}
 
 	root, err := os.OpenRoot(filepath.Dir(dest))
@@ -226,7 +231,12 @@ func writeOutput(dest string, data []byte, stdout io.Writer) error {
 	}
 	defer root.Close()
 
-	tmpName, f, err := openTempFile(root, filepath.Base(dest))
+	base := filepath.Base(dest)
+	if err := checkDestination(root, base, inputs); err != nil {
+		return err
+	}
+
+	tmpName, f, err := openTempFile(root)
 	if err != nil {
 		return err
 	}
@@ -247,22 +257,50 @@ func writeOutput(dest string, data []byte, stdout io.Writer) error {
 	if err := root.Chmod(tmpName, 0o600); err != nil {
 		return err
 	}
-	if err := root.Rename(tmpName, filepath.Base(dest)); err != nil {
+	if err := root.Rename(tmpName, base); err != nil {
 		return err
 	}
 	published = true
 	return nil
 }
 
-// openTempFile creates a uniquely named temporary file inside root, derived
-// from the final output base name.
-func openTempFile(root *os.Root, base string) (string, *os.File, error) {
+// checkDestination refuses the rename when the destination entry inside the
+// opened directory is one of the input files. The destination itself must not
+// be a directory either, or the rename would destroy the directory entry that
+// carries the base name.
+func checkDestination(root *os.Root, base string, inputs []string) error {
+	fi, err := root.Stat(base)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("output path ends at the directory %s", base)
+	}
+	for _, in := range inputs {
+		inFi, err := os.Stat(in)
+		if err != nil {
+			continue
+		}
+		if os.SameFile(fi, inFi) {
+			return fmt.Errorf("output path must differ from the input paths")
+		}
+	}
+	return nil
+}
+
+// openTempFile creates a uniquely named temporary file inside root. The name
+// is short and fixed-length so it never exceeds the destination's name
+// limit.
+func openTempFile(root *os.Root) (string, *os.File, error) {
 	for attempt := 0; attempt < 5; attempt++ {
-		var rnd [4]byte
+		var rnd [8]byte
 		if _, err := rand.Read(rnd[:]); err != nil {
 			return "", nil, err
 		}
-		name := fmt.Sprintf("%s.tmp-%x", base, rnd)
+		name := fmt.Sprintf(".jsonmerge-%x", rnd)
 		f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			return name, f, nil
@@ -271,7 +309,7 @@ func openTempFile(root *os.Root, base string) (string, *os.File, error) {
 			return "", nil, err
 		}
 	}
-	return "", nil, fmt.Errorf("could not create a temporary file next to %s", base)
+	return "", nil, errors.New("could not create a temporary file next to the output")
 }
 
 // samePath reports whether two paths refer to the same location. Existing
@@ -354,7 +392,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	data = append(data, '\n')
 
-	if err := writeOutput(*output, data, stdout); err != nil {
+	if err := writeOutput(*output, data, []string{*leftFile, *rightFile}, stdout); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
