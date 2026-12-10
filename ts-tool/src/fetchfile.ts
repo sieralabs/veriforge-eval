@@ -210,15 +210,31 @@ export function createPartStream(dest: string): PartStream {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 8; attempt++) {
     const stageDir = path.join(dir, `.${base}.fetchfile-${process.pid}-${attempt}.d`);
+    let dirSt: fs.Stats;
     try {
       fs.mkdirSync(stageDir, { mode: 0o700 });
+      dirSt = fs.lstatSync(stageDir);
     } catch (err) {
       lastErr = err;
+      continue;
+    }
+    // The staging directory must be a real directory this process created;
+    // anything else means the entry was replaced in the parent.
+    if (!dirSt.isDirectory() || (typeof process.getuid === "function" && dirSt.uid !== process.getuid())) {
+      lastErr = new DownloadError(`refusing staging directory ${stageDir}: not owned by this process`);
       continue;
     }
     const candidate = path.join(stageDir, "data.part");
     try {
       const fd = fs.openSync(candidate, "wx", mode);
+      // Re-verify the directory identity around the open: if the entry
+      // was swapped between creation and open, do not use it.
+      const recheck = fs.lstatSync(stageDir);
+      if (!recheck.isDirectory() || recheck.dev !== dirSt.dev || recheck.ino !== dirSt.ino) {
+        fs.closeSync(fd);
+        lastErr = new DownloadError(`staging directory ${stageDir} was replaced`);
+        continue;
+      }
       const st = fs.fstatSync(fd, { bigint: true });
       return {
         out: fs.createWriteStream(candidate, { fd }),
@@ -371,37 +387,48 @@ function consumeBody(
 
     const finishFile = (): void => {
       const stream = out as fs.WriteStream;
-      // Re-read the destination's current mode and apply it to the file
-      // this invocation opened (the fd), never to a re-resolved staging
-      // path. fchmod is not umask-adjusted, so the published file always
-      // ends up with exactly this mode; a destination that was removed
-      // mid-download keeps the intended staged mode. Note: replacement
-      // preserves ordinary permission bits only; POSIX ACLs and other
-      // extended access controls are not carried over (see README).
-      try {
-        let mode: number;
-        try {
-          mode = fs.statSync(dest).mode & 0o777;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-            mode = stagedMode as number;
-          } else {
-            throw err;
-          }
-        }
-        fs.fchmodSync(stagedFd as number, mode);
-      } catch (err) {
-        fail(new DownloadError(`cannot write ${dest}: ${(err as Error).message}`));
-        return;
-      }
       stream.end((err?: Error | null) => {
         if (settled) return;
         if (err) {
           fail(new DownloadError(`cannot write ${dest}: ${err.message}`));
           return;
         }
-        // All bytes are on disk: stop the deadline so a timeout can no
-        // longer preempt the rename that commits the destination.
+        // All writes have flushed. Refresh the destination's access state
+        // now and apply it to the file this invocation opened (the fd),
+        // never to a re-resolved staging path. fchmod is not
+        // umask-adjusted, so the published file always ends up with
+        // exactly this mode; the destination's owner and group are
+        // preserved on platforms that support chown. Replacement preserves
+        // ordinary permission bits and owner/group only — POSIX ACLs and
+        // other extended access controls are not carried over (see
+        // README). A destination removed mid-download keeps the intended
+        // staged mode and ownership.
+        try {
+          let mode: number;
+          let uid: number | undefined;
+          let gid: number | undefined;
+          try {
+            const destSt = fs.statSync(dest);
+            mode = destSt.mode & 0o777;
+            uid = destSt.uid;
+            gid = destSt.gid;
+          } catch (err2) {
+            if ((err2 as NodeJS.ErrnoException).code === "ENOENT") {
+              mode = stagedMode as number;
+            } else {
+              throw err2;
+            }
+          }
+          fs.fchmodSync(stagedFd as number, mode);
+          if (uid !== undefined && gid !== undefined && typeof process.getuid === "function") {
+            fs.fchownSync(stagedFd as number, uid, gid);
+          }
+        } catch (err2) {
+          fail(new DownloadError(`cannot write ${dest}: ${(err2 as Error).message}`));
+          return;
+        }
+        // Stop the deadline so a timeout can no longer preempt the rename
+        // that commits the destination.
         if (timer !== undefined) {
           clearTimeout(timer);
           timer = undefined;
