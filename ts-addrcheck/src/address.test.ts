@@ -15,6 +15,9 @@ test("valid emails pass", () => {
     "user+folder@example.museum",
     "1234567890@example.io",
     "a.b-c_d%e+f@example.travel",
+    "café@example.com",
+    "usér@sub.example.fr",
+    "例え@example.jp",
   ];
   for (const addr of valid) {
     assert.equal(isEmail(addr), true, addr);
@@ -24,7 +27,6 @@ test("valid emails pass", () => {
 
 test("invalid emails fail", () => {
   const invalid = [
-    "",
     "plainaddress",
     "user@",
     "@example.com",
@@ -33,11 +35,26 @@ test("invalid emails fail", () => {
     "user name@example.com",
     "user@example.com.",
     "user@example",
+    "user..name@example.com",
+    ".user@example.com",
+    "user.@example.com",
   ];
   for (const addr of invalid) {
     assert.equal(isEmail(addr), false, addr);
     assert.equal(checkAddress(addr, "email").verdict, "invalid", addr);
   }
+});
+
+test("empty and blank lines get a clean verdict instead of throwing", () => {
+  for (const blank of ["", " ", "\t"]) {
+    assert.equal(checkAddress(blank, "auto").verdict, "invalid (empty)", JSON.stringify(blank));
+    assert.equal(checkAddress(blank, "email").verdict, "invalid (empty)", JSON.stringify(blank));
+    assert.equal(checkAddress(blank, "url").verdict, "invalid (empty)", JSON.stringify(blank));
+    const r = checkAddress(blank, "auto", true);
+    assert.equal(r.normalized, null);
+  }
+  assert.equal(isEmail(""), false);
+  assert.equal(isUrl(""), false);
 });
 
 test("valid urls pass", () => {
@@ -48,8 +65,11 @@ test("valid urls pass", () => {
     "ftp://files.example.org/pub",
     "http://localhost:3000/",
     "https://192.168.1.10:8080/admin",
+    "https://[::1]/",
     "//example.com/x",
     "mailto:user@example.com",
+    "https://münchen.de/",
+    "HTTPS://Example.COM",
   ];
   for (const addr of valid) {
     assert.equal(isUrl(addr), true, addr);
@@ -57,13 +77,20 @@ test("valid urls pass", () => {
   }
 });
 
-test("invalid urls fail", () => {
+test("invalid urls fail, including disallowed schemes", () => {
   const invalid = [
     "example.com",
     "https://",
+    "https:",
     "https://ex ample.com/",
-    "http://ex_ample.com/",
+    "https://example.com:99999/",
     "just some text",
+    "javascript:alert(1)",
+    "data:text/html,<b>x</b>",
+    "file:///etc/passwd",
+    "tel:+15551234567",
+    "//ex ample.com/x",
+    "mailto:",
   ];
   for (const addr of invalid) {
     assert.equal(isUrl(addr), false, addr);
@@ -84,16 +111,21 @@ test("format filtering: email mode rejects urls and url mode rejects emails", ()
   assert.equal(checkAddress("https://example.com", "url").verdict, "valid url");
 });
 
-test("normalization lowercases and trims", () => {
+test("email normalization lowercases and trims, keeping unicode letters", () => {
   assert.equal(normalizeEmail("  User.Name@Example.COM  "), "user.name@example.com");
-  assert.equal(normalizeUrl("HTTPS://Example.COM/"), "https://example.com");
-  assert.equal(normalizeUrl("https://example.com/a/"), "https://example.com/a/");
-  const r = checkAddress("User.Name@Example.COM", "auto", true);
+  assert.equal(normalizeEmail("  Café@Example.COM  "), "café@example.com");
+  const r = checkAddress("Café@Example.COM", "auto", true);
   assert.equal(r.verdict, "valid email");
-  assert.equal(r.normalized, "user.name@example.com");
+  assert.equal(r.normalized, "café@example.com");
 });
 
-test("whitespace-only input is invalid, not a crash", () => {
-  assert.equal(checkAddress("   ", "email").verdict, "invalid");
-  assert.equal(checkAddress("   ", "url").verdict, "invalid");
+test("url normalization keeps path, query, and fragment case", () => {
+  assert.equal(normalizeUrl("HTTPS://Example.COM/"), "https://example.com");
+  assert.equal(
+    normalizeUrl("HTTPS://Example.COM/Case?Key=AbC#Section"),
+    "https://example.com/Case?Key=AbC#Section"
+  );
+  assert.equal(normalizeUrl("https://example.com/a/"), "https://example.com/a/");
+  assert.equal(normalizeUrl("//Example.COM/X"), "//example.com/X");
+  assert.equal(normalizeUrl("mailto:User@Example.com"), "mailto:User@Example.com");
 });

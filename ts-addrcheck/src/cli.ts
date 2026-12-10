@@ -51,6 +51,7 @@ export function parseArgs(argv: string[]): Options {
           if (i + 1 >= argv.length) throw new UsageError("--input requires a path");
           value = argv[++i];
         }
+        if (value === "") throw new UsageError("--input requires a nonempty path");
         opts.input = value;
         break;
       case "--format": {
@@ -107,14 +108,15 @@ export function run(argv: string[]): number {
     process.stderr.write(`addrcheck: cannot read input: ${(e as Error).message}\n`);
     return 1;
   }
-  const lines = raw.trim().split("\n");
-  let out = "";
+  // One verdict per input line. Drop only the element after the final
+  // line terminator so blank records at the boundaries are preserved.
+  const lines = raw.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
   for (const line of lines) {
     const r = checkAddress(line, opts.format, opts.normalize);
-    out += `${line} -> ${r.verdict}`;
-    if (r.normalized !== null) out += ` | normalized: ${r.normalized}`;
-    out += "\n";
+    process.stdout.write(`${line} -> ${r.verdict}`);
+    if (r.normalized !== null) process.stdout.write(` | normalized: ${r.normalized}`);
+    process.stdout.write("\n");
   }
-  process.stdout.write(out);
   return 0;
 }

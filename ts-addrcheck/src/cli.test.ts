@@ -41,12 +41,53 @@ test("stdin input works without --input", () => {
   assert.equal(r.stdout, "https://example.com -> valid url\n");
 });
 
+test("blank lines get one verdict each and never crash the run", () => {
+  const r = runCli([], "\nuser@example.com\n\n");
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.stdout,
+    " -> invalid (empty)\nuser@example.com -> valid email\n -> invalid (empty)\n"
+  );
+});
+
+test("empty input produces no output and exits 0", () => {
+  const empty = runCli([], "");
+  assert.equal(empty.status, 0);
+  assert.equal(empty.stdout, "");
+  const p = tmpFile("");
+  const r = runCli(["--input", p]);
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, "");
+  rmSync(join(p, ".."), { recursive: true });
+});
+
+test("dangerous schemes are rejected, protocol-relative urls validated", () => {
+  const r = runCli([], "javascript:alert(1)\ndata:text/html,<b>x</b>\n//evil.com/x\n//ex ample.com/x\n");
+  assert.equal(r.status, 0);
+  assert.deepEqual(r.stdout.split("\n"), [
+    "javascript:alert(1) -> invalid",
+    "data:text/html,<b>x</b> -> invalid",
+    "//evil.com/x -> valid url",
+    "//ex ample.com/x -> invalid",
+    "",
+  ]);
+});
+
 test("--normalize prints the normalized form alongside the verdict", () => {
   const r = runCli(["--normalize"], "User.Name@Example.COM");
   assert.equal(r.status, 0);
   assert.equal(
     r.stdout,
     "User.Name@Example.COM -> valid email | normalized: user.name@example.com\n"
+  );
+});
+
+test("--normalize keeps url path case", () => {
+  const r = runCli(["--normalize"], "HTTPS://Example.COM/Case");
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.stdout,
+    "HTTPS://Example.COM/Case -> valid url | normalized: https://example.com/Case\n"
   );
 });
 
@@ -66,6 +107,14 @@ test("bad --format value exits 2", () => {
   const r = runCli(["--format", "sftp"], "");
   assert.equal(r.status, 2);
   assert.match(r.stderr, /unknown format 'sftp'/);
+});
+
+test("empty --input operand exits 2", () => {
+  for (const args of [["--input="], ["--input", ""]]) {
+    const r = runCli(args, "");
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, /nonempty path/);
+  }
 });
 
 test("missing input file exits 1 with a message on stderr", () => {

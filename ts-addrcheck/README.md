@@ -24,6 +24,20 @@ https://example.com -> valid url
 not an address -> invalid
 ```
 
+Blank lines get an `invalid (empty)` verdict instead of an error; the exit
+code stays 0.
+
+## What counts as a valid URL
+
+Only a small allowlist of schemes is accepted: `http`, `https`, `ftp`,
+`ftps`, and `mailto`, plus protocol-relative URLs (`//example.com/x`).
+Anything else — `javascript:`, `data:`, `file:`, … — is reported as
+`invalid`, so a downstream consumer can safely render a `valid url`
+verdict as a link. URLs are parsed with the WHATWG URL parser, so
+internationalized hosts (`https://münchen.de/`), IPv6 hosts
+(`https://[::1]/`), and ports are handled correctly. Email validation
+accepts Unicode letters in local parts and domains (`café@example.com`).
+
 ## Flags
 
 | Flag | Description |
@@ -36,16 +50,17 @@ With `--format email`, a URL such as `https://example.com` is reported as
 `invalid` because it is not an email address, and vice versa with
 `--format url`.
 
-With `--normalize`, each line gains the normalized form (lowercased,
-trimmed):
+With `--normalize`, each line gains the normalized form:
 
 ```
 User.Name@Example.COM -> valid email | normalized: user.name@example.com
-HTTPS://Example.COM/ -> valid url | normalized: https://example.com
+HTTPS://Example.COM/Case?Key=AbC#Section -> valid url | normalized: https://example.com/Case?Key=AbC#Section
 ```
 
-For URLs, a trailing slash on a bare origin is dropped
-(`https://example.com/` -> `https://example.com`).
+Email addresses are lowercased. For URLs, only the scheme and authority
+are lowercased; the case of the path, query, and fragment is preserved
+because it can identify a different resource. A trailing slash on a bare
+origin is dropped (`https://example.com/` -> `https://example.com`).
 
 ## Exit codes
 
