@@ -55,6 +55,12 @@ class FormatTests(unittest.TestCase):
             '{\n  "z": 1,\n  "a": 2\n}',
         )
 
+    def test_deeply_nested_containers(self):
+        text = "[" * 300 + "0" + "]" * 300
+        doc = jsonfmt.parse_json(text)
+        out = jsonfmt.format_json(doc)
+        self.assertEqual(jsonfmt.parse_json(out), doc)
+
 
 class CliTests(unittest.TestCase):
     """End-to-end tests that run the CLI as a subprocess."""

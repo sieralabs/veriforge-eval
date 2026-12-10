@@ -108,23 +108,23 @@ def _encode(value, indent, sort_keys, depth):
     if isinstance(value, list):
         if not value:
             return "[]"
-        items = (
-            pad + _encode(item, indent, sort_keys, depth + 1)
-            for item in value
-        )
-        return "[\n" + ",\n".join(items) + "\n" + close_pad + "]"
+        parts = []
+        for item in value:
+            parts.append(pad + _encode(item, indent, sort_keys, depth + 1))
+        return "[\n" + ",\n".join(parts) + "\n" + close_pad + "]"
     if isinstance(value, dict):
         if not value:
             return "{}"
         keys = sorted(value) if sort_keys else list(value)
         if not all(isinstance(key, str) for key in keys):
             raise TypeError("object keys must be strings")
-        items = (
-            pad + json.dumps(key) + ": "
-            + _encode(value[key], indent, sort_keys, depth + 1)
-            for key in keys
-        )
-        return "{\n" + ",\n".join(items) + "\n" + close_pad + "}"
+        parts = []
+        for key in keys:
+            parts.append(
+                pad + json.dumps(key) + ": "
+                + _encode(value[key], indent, sort_keys, depth + 1)
+            )
+        return "{\n" + ",\n".join(parts) + "\n" + close_pad + "}"
     raise TypeError("cannot serialize %s" % type(value).__name__)
 
 
