@@ -217,6 +217,54 @@ func TestRunStdoutWriteErrorFails(t *testing.T) {
 	}
 }
 
+func TestRunRejectsSameInputAndOutputFile(t *testing.T) {
+	content := "b\na\nb\n"
+	input := writeFileT(t, t.TempDir(), "input.txt", content)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--input", input, "--output", input}, &stdout, &stderr)
+	if code != 2 {
+		t.Errorf("run with --output == --input exited %d, want 2", code)
+	}
+	data, err := os.ReadFile(input)
+	if err != nil {
+		t.Fatalf("re-reading input file: %v", err)
+	}
+	if string(data) != content {
+		t.Errorf("input file was modified: %q, want %q", string(data), content)
+	}
+}
+
+func TestRunRejectsAliasedInputAndOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hard links and symlinks need extra privileges on Windows")
+	}
+	content := "b\na\nb\n"
+	dir := t.TempDir()
+	input := writeFileT(t, dir, "input.txt", content)
+	hard := filepath.Join(dir, "hard.txt")
+	if err := os.Link(input, hard); err != nil {
+		t.Fatalf("creating hard link: %v", err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(input, link); err != nil {
+		t.Fatalf("creating symlink: %v", err)
+	}
+	for _, output := range []string{hard, link} {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"--input", input, "--output", output}, &stdout, &stderr)
+		if code != 2 {
+			t.Errorf("run with alias %s exited %d, want 2", output, code)
+		}
+	}
+	data, err := os.ReadFile(input)
+	if err != nil {
+		t.Fatalf("re-reading input file: %v", err)
+	}
+	if string(data) != content {
+		t.Errorf("input file was modified via an alias: %q, want %q", string(data), content)
+	}
+}
+
 func TestRunRequiresInputFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(nil, &stdout, &stderr); code != 2 {

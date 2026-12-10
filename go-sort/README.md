@@ -44,7 +44,9 @@ The output always ends with a single newline per line.
 - `0` — success.
 - `1` — an I/O error: the input file could not be read, or the output
   could not be written (to the output file or to standard output).
-- `2` — invalid command line (unknown flag, or `--input` missing).
+- `2` — invalid command line (unknown flag, `--input` missing, or
+  `--output` naming the same file as `--input`, including via a symlink
+  or hard link).
 
 ## Examples
 

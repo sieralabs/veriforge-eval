@@ -107,6 +107,17 @@ func readLines(path string) ([]string, error) {
 	return splitLines(string(data)), nil
 }
 
+// sameFile reports whether a and b identify the same existing file,
+// following symlinks and detecting hard links.
+func sameFile(a, b string) bool {
+	ia, erra := os.Stat(a)
+	ib, errb := os.Stat(b)
+	if erra != nil || errb != nil {
+		return false
+	}
+	return os.SameFile(ia, ib)
+}
+
 // writeLines writes each line followed by a newline to the output file.
 func writeLines(path string, lines []string) error {
 	var b strings.Builder
@@ -141,6 +152,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	out := process(lines, options{count: *count, reverse: *reverse})
 	if *output != "" {
+		if sameFile(*input, *output) {
+			fmt.Fprintln(stderr, "linesort: --output names the same file as --input")
+			return 2
+		}
 		if err := writeLines(*output, out); err != nil {
 			fmt.Fprintf(stderr, "linesort: %v\n", err)
 			return 1
