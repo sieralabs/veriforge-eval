@@ -97,6 +97,12 @@ class CliTests(unittest.TestCase):
         self.assertIn("cannot write", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
 
+    def test_file_error_diagnostic_escapes_filename(self):
+        proc = run_cli(["bad\nname.json"])
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("cannot read 'bad\\nname.json'", proc.stderr)
+        self.assertNotIn("cannot read 'bad\nname.json'", proc.stderr)
+
     def test_output_flag_writes_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_path = os.path.join(tmp, "out.json")

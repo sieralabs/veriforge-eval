@@ -80,8 +80,10 @@ def read_input(path):
         with open(path, "r", encoding="utf-8") as fh:
             return fh.read()
     except OSError as exc:
+        # repr() escapes the path so untrusted filenames cannot inject
+        # line breaks or control characters into the diagnostic.
         print(
-            "jsonfmt: cannot read '%s': %s" % (path, exc.strerror),
+            "jsonfmt: cannot read %r: %s" % (path, exc.strerror),
             file=sys.stderr,
         )
         raise SystemExit(2) from None
@@ -183,8 +185,10 @@ def main(argv=None):
             with open(args.output, "w", encoding="utf-8") as fh:
                 fh.write(pretty + "\n")
         except OSError as exc:
+            # repr() escapes the path so untrusted filenames cannot inject
+            # line breaks or control characters into the diagnostic.
             print(
-                "jsonfmt: cannot write '%s': %s" % (args.output, exc.strerror),
+                "jsonfmt: cannot write %r: %s" % (args.output, exc.strerror),
                 file=sys.stderr,
             )
             raise SystemExit(2) from None
