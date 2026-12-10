@@ -9,6 +9,8 @@ import { spawn } from "node:child_process";
 import {
   parseArgs,
   normalizeTarget,
+  redactUrl,
+  resolveDestination,
   UsageError,
   DEFAULT_TIMEOUT_MS,
   MAX_REDIRECTS,
@@ -92,15 +94,47 @@ test("parseArgs rejects malformed flag values", () => {
   assert.throws(() => parseArgs(["http://e/f", "--output", "o", "--nope"]), UsageError);
 });
 
+test("parseArgs rejects timeouts beyond the Node timer limit", () => {
+  assert.throws(
+    () => parseArgs(["http://e/f", "--output", "o", "--timeout", "2147483648"]),
+    UsageError
+  );
+  assert.doesNotThrow(() =>
+    parseArgs(["http://e/f", "--output", "o", "--timeout", "2147483647"])
+  );
+});
+
 test("normalizeTarget accepts http and https URLs", () => {
   assert.equal(normalizeTarget("http://example.com/a").href, "http://example.com/a");
-  assert.equal(normalizeTarget("https://example.com/a").protocol, "https:");
+  assert.equal(normalizeTarget("https://user:pass@example.com/a").protocol, "https:");
 });
 
 test("normalizeTarget rejects strings that are not URLs", () => {
   assert.throws(() => normalizeTarget("not a url"), UsageError);
   assert.throws(() => normalizeTarget("example.com/file"), UsageError);
   assert.throws(() => normalizeTarget("http"), UsageError);
+  assert.throws(() => normalizeTarget("//example.com/x"), UsageError);
+});
+
+test("normalizeTarget rejects non-http(s) schemes", () => {
+  assert.throws(() => normalizeTarget("file:///etc/passwd"), UsageError);
+  assert.throws(() => normalizeTarget("javascript:alert(1)"), UsageError);
+  assert.throws(() => normalizeTarget("ftp://example.com/f"), UsageError);
+});
+
+test("normalizeTarget rejects credentials over plain http", () => {
+  assert.throws(() => normalizeTarget("http://user:pass@example.com/f"), UsageError);
+  assert.throws(() => normalizeTarget("http://user@example.com/f"), UsageError);
+  assert.doesNotThrow(() => normalizeTarget("https://user:pass@example.com/f"));
+});
+
+test("resolveDestination canonicalizes and rejects bad paths", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fetchfile-dest-"));
+  const rel = path.join(dir, "sub", "..", "out.txt");
+  assert.equal(resolveDestination(rel), path.join(dir, "out.txt"));
+  assert.throws(() => resolveDestination(""), UsageError);
+  assert.throws(() => resolveDestination("a\0b"), UsageError);
+  assert.throws(() => resolveDestination(dir), UsageError);
 });
 
 test("downloads a file to the output path", async () => {
@@ -138,7 +172,7 @@ test("--output - writes the body to stdout and the summary to stderr", async () 
   );
 });
 
-test("follows redirects up to the limit on the same host", async () => {
+test("follows redirects that stay on the same origin", async () => {
   const body = "final destination";
   await withServer(
     (req, res) => {
@@ -162,6 +196,51 @@ test("follows redirects up to the limit on the same host", async () => {
     }
   );
   assert.equal(MAX_REDIRECTS, 5);
+});
+
+test("rejects redirects that leave the original origin", async () => {
+  const body = "should not arrive";
+  await withServer(
+    (req, res) => {
+      if (req.url === "/start") {
+        // Same server, different hostname: origin mismatch.
+        const port = req.socket.localPort as number;
+        res.writeHead(302, { location: `http://localhost:${port}/evil` });
+        res.end();
+      } else {
+        res.writeHead(200);
+        res.end(body);
+      }
+    },
+    async (base) => {
+      const out = tmpFile("cross-origin.txt");
+      const r = await runCli([`${base}/start`, "--output", out]);
+      assert.equal(r.code, 1);
+      assert.ok(r.stderr.includes("not allowed"), r.stderr);
+      assert.equal(fs.existsSync(out), false);
+    }
+  );
+});
+
+test("rejects redirects to non-http(s) schemes", async () => {
+  await withServer(
+    (req, res) => {
+      if (req.url === "/start") {
+        res.writeHead(302, { location: "file:///etc/passwd" });
+        res.end();
+      } else {
+        res.writeHead(200);
+        res.end("nope");
+      }
+    },
+    async (base) => {
+      const out = tmpFile("scheme-redirect.txt");
+      const r = await runCli([`${base}/start`, "--output", out]);
+      assert.equal(r.code, 1);
+      assert.ok(r.stderr.includes("unsupported URL scheme"), r.stderr);
+      assert.equal(fs.existsSync(out), false);
+    }
+  );
 });
 
 test("fails when the redirect chain exceeds the limit", async () => {
@@ -199,6 +278,26 @@ test("times out when the server never responds", async () => {
   );
 });
 
+test("a failed download never truncates an existing destination", async () => {
+  const body = "x".repeat(1000);
+  const out = tmpFile("existing.txt");
+  fs.writeFileSync(out, "original content");
+  await withServer(
+    (_req, res) => {
+      res.writeHead(200);
+      res.end(body);
+    },
+    async (base) => {
+      const r = await runCli([`${base}/file`, "--output", out, "--max-bytes", "50"]);
+      assert.equal(r.code, 1);
+      assert.ok(r.stderr.includes("--max-bytes"), r.stderr);
+      assert.equal(fs.readFileSync(out, "utf8"), "original content");
+      const leftovers = fs.readdirSync(path.dirname(out)).filter((f) => f.includes(".part"));
+      assert.deepEqual(leftovers, []);
+    }
+  );
+});
+
 test("enforces --max-bytes and fails when the body is larger", async () => {
   const body = "x".repeat(1000);
   await withServer(
@@ -211,6 +310,7 @@ test("enforces --max-bytes and fails when the body is larger", async () => {
       const r = await runCli([`${base}/file`, "--output", out, "--max-bytes", "50"]);
       assert.equal(r.code, 1);
       assert.ok(r.stderr.includes("--max-bytes"), r.stderr);
+      assert.equal(fs.existsSync(out), false);
     }
   );
 });
@@ -246,6 +346,14 @@ test("exits 1 on HTTP error statuses", async () => {
   );
 });
 
+test("redactUrl strips userinfo from URLs used in output", () => {
+  assert.equal(
+    redactUrl(new URL("https://user:pass@example.com/f?q=1#frag")).href,
+    "https://example.com/f?q=1#frag"
+  );
+  assert.equal(redactUrl(new URL("http://example.com/f")).href, "http://example.com/f");
+});
+
 test("exits 2 on usage errors", async () => {
   const noArgs = await runCli([]);
   assert.equal(noArgs.code, 2);
@@ -257,4 +365,8 @@ test("exits 2 on usage errors", async () => {
   const badUrl = await runCli(["not a url", "--output", "o"]);
   assert.equal(badUrl.code, 2);
   assert.ok(badUrl.stderr.includes("invalid URL"), badUrl.stderr);
+
+  const badScheme = await runCli(["file:///etc/passwd", "--output", "o"]);
+  assert.equal(badScheme.code, 2);
+  assert.ok(badScheme.stderr.includes("unsupported URL scheme"), badScheme.stderr);
 });

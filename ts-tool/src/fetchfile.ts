@@ -7,6 +7,7 @@
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as https from "node:https";
+import * as path from "node:path";
 
 export class UsageError extends Error {}
 export class DownloadError extends Error {}
@@ -25,6 +26,7 @@ export interface DownloadResult {
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_REDIRECTS = 5;
+const MAX_TIMEOUT_MS = 2_147_483_647; // Node timers cannot wait longer than this.
 
 const USAGE =
   "usage: fetchfile <url> --output <path> [--timeout <ms>] [--max-bytes <n>]";
@@ -52,7 +54,11 @@ export function parseArgs(argv: string[]): Options {
     } else if (arg === "--timeout") {
       const value = argv[++i];
       if (value === undefined) throw new UsageError("--timeout expects a value");
-      timeoutMs = parsePositiveInt("--timeout", value);
+      const n = parsePositiveInt("--timeout", value);
+      if (n > MAX_TIMEOUT_MS) {
+        throw new UsageError(`--timeout is too large (max ${MAX_TIMEOUT_MS} ms)`);
+      }
+      timeoutMs = n;
     } else if (arg === "--max-bytes") {
       const value = argv[++i];
       if (value === undefined) {
@@ -75,18 +81,55 @@ export function parseArgs(argv: string[]): Options {
   return { url, output, timeoutMs, maxBytes };
 }
 
-// Accept anything URL-shaped. The protocol-relative form "//host/path" is
-// completed with an "http:" prefix so the request layer can parse it.
+// Only http and https targets are fetchable, and credentials are only
+// accepted over https. Returns an error message, or null when the target is
+// acceptable.
+function fetchTargetError(target: URL): string | null {
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    return `unsupported URL scheme "${target.protocol.replace(/:$/, "")}": only http and https are allowed`;
+  }
+  if (target.protocol === "http:" && (target.username !== "" || target.password !== "")) {
+    return "URL credentials are only supported over https";
+  }
+  return null;
+}
+
 export function normalizeTarget(raw: string): URL {
-  if (!raw.includes("://") && !raw.startsWith("//")) {
-    throw new UsageError(`invalid URL: "${raw}"`);
-  }
+  let target: URL;
   try {
-    return new URL(raw);
+    target = new URL(raw);
   } catch {
-    if (raw.startsWith("//")) return new URL(`http:${raw}`);
     throw new UsageError(`invalid URL: "${raw}"`);
   }
+  const err = fetchTargetError(target);
+  if (err !== null) throw new UsageError(err);
+  return target;
+}
+
+// Copy of a URL with userinfo removed, for messages and summaries only.
+export function redactUrl(target: URL): URL {
+  const copy = new URL(target.href);
+  copy.username = "";
+  copy.password = "";
+  return copy;
+}
+
+// Validate and canonicalize the --output destination. Returns the absolute
+// path to write to, or "-" for stdout.
+export function resolveDestination(raw: string): string {
+  if (raw === "") throw new UsageError("--output must not be empty");
+  if (raw.includes("\0")) throw new UsageError("--output must not contain null bytes");
+  const dest = path.resolve(raw);
+  let st: fs.Stats | undefined;
+  try {
+    st = fs.statSync(dest);
+  } catch {
+    // Destination does not exist yet; nothing to check.
+  }
+  if (st !== undefined && st.isDirectory()) {
+    throw new UsageError(`--output "${dest}" is a directory`);
+  }
+  return dest;
 }
 
 function isRedirect(status: number): boolean {
@@ -102,7 +145,6 @@ function openStream(target: URL, deadline: number): Promise<http.IncomingMessage
       reject(new DownloadError("request timed out"));
       return;
     }
-    // https for https:, http for everything else.
     const lib = target.protocol === "https:" ? https : http;
     let req: http.ClientRequest | undefined;
     let settled = false;
@@ -127,7 +169,7 @@ function openStream(target: URL, deadline: number): Promise<http.IncomingMessage
         (res) => done(null, res)
       );
     } catch (err) {
-      done(new DownloadError(`cannot fetch ${target.href}: ${(err as Error).message}`));
+      done(new DownloadError(`cannot fetch ${redactUrl(target).href}: ${(err as Error).message}`));
       return;
     }
     req.on("error", (err) => {
@@ -140,24 +182,36 @@ function openStream(target: URL, deadline: number): Promise<http.IncomingMessage
 function consumeBody(
   res: http.IncomingMessage,
   finalUrl: string,
+  dest: string,
   opts: Options,
   deadline: number
 ): Promise<DownloadResult> {
   return new Promise((resolve, reject) => {
     const maxBytes = opts.maxBytes;
-    const toStdout = opts.output === "-";
-    const out: NodeJS.WritableStream = toStdout
-      ? process.stdout
-      : fs.createWriteStream(opts.output);
-    let bytes = 0;
+    const toStdout = dest === "-";
+    let out: fs.WriteStream | undefined;
+    let part: string | undefined;
     let settled = false;
+    let sourceEnded = false;
+    let pendingWrites = 0;
+    let bytes = 0;
+    let timer: NodeJS.Timeout | undefined;
+
+    function onStdoutError(err: Error): void {
+      fail(new DownloadError(`cannot write to stdout: ${err.message}`));
+    }
 
     const fail = (err: Error): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       res.destroy();
-      if (!toStdout) (out as fs.WriteStream).destroy();
+      if (toStdout) {
+        process.stdout.removeListener("error", onStdoutError);
+      } else {
+        out?.destroy();
+        if (part !== undefined) fs.promises.unlink(part).catch(() => undefined);
+      }
       reject(err);
     };
 
@@ -166,38 +220,78 @@ function consumeBody(
       fail(new DownloadError("request timed out"));
       return;
     }
-    const timer = setTimeout(() => fail(new DownloadError("request timed out")), remaining);
+    timer = setTimeout(() => fail(new DownloadError("request timed out")), remaining);
 
-    if (!toStdout) {
-      (out as fs.WriteStream).on("error", (err) =>
-        fail(new DownloadError(`cannot write ${opts.output}: ${err.message}`))
+    if (toStdout) {
+      process.stdout.on("error", onStdoutError);
+    } else {
+      // Stage the write in a sibling part-file and rename it into place once
+      // the body completed, so a failed download never truncates an existing
+      // destination.
+      part = path.join(
+        path.dirname(dest),
+        `.${path.basename(dest)}.fetchfile-${process.pid}.part`
       );
+      out = fs.createWriteStream(part, { flags: "w" });
+      out.on("error", (err) => fail(new DownloadError(`cannot write ${dest}: ${err.message}`)));
     }
 
+    const finishStdout = (): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      process.stdout.removeListener("error", onStdoutError);
+      resolve({ bytes, finalUrl });
+    };
+
+    const finishFile = (): void => {
+      const stream = out as fs.WriteStream;
+      stream.end((err?: Error | null) => {
+        if (settled) return;
+        if (err) {
+          fail(new DownloadError(`cannot write ${dest}: ${err.message}`));
+          return;
+        }
+        fs.rename(part as string, dest, (renameErr) => {
+          if (settled) return;
+          if (renameErr) {
+            fail(new DownloadError(`cannot write ${dest}: ${renameErr.message}`));
+            return;
+          }
+          settled = true;
+          if (timer !== undefined) clearTimeout(timer);
+          resolve({ bytes, finalUrl });
+        });
+      });
+    };
+
     res.on("data", (chunk: Buffer) => {
+      if (settled) return;
       bytes += chunk.length;
       if (maxBytes !== undefined && bytes > maxBytes) {
         fail(new DownloadError(`response exceeds --max-bytes limit of ${maxBytes} bytes`));
         return;
       }
-      if (!out.write(chunk)) {
+      const stream: NodeJS.WritableStream = toStdout ? process.stdout : (out as fs.WriteStream);
+      pendingWrites++;
+      const writable = stream.write(chunk, () => {
+        pendingWrites--;
+        if (toStdout && sourceEnded && pendingWrites === 0) finishStdout();
+      });
+      if (!writable) {
         res.pause();
-        out.once("drain", () => res.resume());
+        stream.once("drain", () => {
+          if (!settled) res.resume();
+        });
       }
     });
     res.on("end", () => {
       if (settled) return;
+      sourceEnded = true;
       if (toStdout) {
-        settled = true;
-        clearTimeout(timer);
-        resolve({ bytes, finalUrl });
+        if (pendingWrites === 0) finishStdout();
       } else {
-        (out as fs.WriteStream).end(() => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve({ bytes, finalUrl });
-        });
+        finishFile();
       }
     });
     res.on("error", (err) => fail(new DownloadError(err.message)));
@@ -206,7 +300,9 @@ function consumeBody(
 
 export async function download(opts: Options): Promise<DownloadResult> {
   const deadline = Date.now() + opts.timeoutMs;
-  let target = normalizeTarget(opts.url);
+  const origin = normalizeTarget(opts.url);
+  const dest = opts.output === "-" ? "-" : resolveDestination(opts.output);
+  let target = origin;
 
   for (let hops = 0; ; hops++) {
     const res = await openStream(target, deadline);
@@ -222,19 +318,32 @@ export async function download(opts: Options): Promise<DownloadResult> {
         res.destroy();
         throw new DownloadError(`too many redirects (max ${MAX_REDIRECTS})`);
       }
-      // Resolve the next hop relative to the current URL and continue.
-      const next = new URL(location, target);
-      res.resume();
+      let next: URL;
+      try {
+        next = new URL(location, target);
+      } catch {
+        res.destroy();
+        throw new DownloadError(`redirect Location "${location}" is not a valid URL`);
+      }
+      res.destroy();
+      // Re-validate every hop against the same rules as the initial URL.
+      const err = fetchTargetError(next);
+      if (err !== null) throw new DownloadError(err);
+      if (next.origin !== origin.origin) {
+        throw new DownloadError(
+          `redirect to ${redactUrl(next).href} is not allowed: it must stay on the original origin ${origin.origin}`
+        );
+      }
       target = next;
       continue;
     }
 
     if (status < 200 || status >= 300) {
-      res.resume();
+      res.destroy();
       throw new DownloadError(`HTTP ${status}`);
     }
 
-    return await consumeBody(res, target.href, opts, deadline);
+    return await consumeBody(res, redactUrl(target).href, dest, opts, deadline);
   }
 }
 
@@ -252,7 +361,7 @@ export async function main(argv: string[]): Promise<number> {
 
   try {
     const { bytes, finalUrl } = await download(opts);
-    const dest = opts.output === "-" ? "stdout" : opts.output;
+    const dest = opts.output === "-" ? "stdout" : resolveDestination(opts.output);
     const line = `wrote ${bytes} bytes to ${dest} from ${finalUrl}\n`;
     if (opts.output === "-") process.stderr.write(line);
     else process.stdout.write(line);

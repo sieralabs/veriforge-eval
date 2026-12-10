@@ -17,29 +17,50 @@ npm test
 Tests run against a local `node:http` fixture server; no external network
 access is needed.
 
+## Invocation
+
+After `npm run build`, run the CLI through the compiled entry point:
+
+```sh
+node dist/fetchfile.js <url> --output <path>
+```
+
+`npm link` (or `npm install -g .`) puts a `fetchfile` shim on `PATH` so the
+short form below works; the examples use the short form for readability.
+
 ## Usage
 
 ```
 fetchfile <url> --output <path> [--timeout <ms>] [--max-bytes <n>]
 ```
 
-- `--output <path>` — file path to write the downloaded bytes to.
+- `--output <path>` — file path to write the downloaded bytes to. The path is
+  canonicalized to an absolute path; it must not be a directory. File output is
+  staged in a sibling part-file and renamed into place only after the download
+  succeeds, so a failed download never truncates an existing destination.
 - `--output -` — write the downloaded bytes to stdout (the summary line goes
   to stderr in this mode, so the byte stream stays clean).
 - `--timeout <ms>` — total time budget for the whole download, including any
-  redirect hops (default: 30000).
+  redirect hops (default: 30000, max: 2147483647, Node's timer limit).
 - `--max-bytes <n>` — reject the download if the response body exceeds this
   many bytes (default: unlimited).
+
+Only `http:` and `https:` URLs are accepted, and URLs carrying credentials
+(`user:pass@host`) are only accepted over `https:`. Redirects
+(301/302/303/307/308) are followed up to 5 hops, and every redirect target is
+re-validated with the same rules as the original URL; additionally, a redirect
+may not leave the origin (scheme, host, and port) of the original URL, so an
+HTTPS origin can never be downgraded or handed off to another host.
 
 On success the tool prints one line with the number of bytes written and the
 final URL after redirects, e.g.:
 
 ```
-wrote 4096 bytes to data.bin from http://example.com/file
+wrote 4096 bytes to /tmp/data.bin from http://example.com/file
 ```
 
-Redirects (301/302/303/307/308) are followed, up to 5 hops; the hop counter
-resets per tool invocation, not per URL.
+The printed destination is the canonicalized absolute path, and the final URL
+is shown with any userinfo credentials redacted.
 
 ## Examples
 
@@ -59,5 +80,5 @@ fetchfile http://example.com/blob --output blob.bin --timeout 2000 --max-bytes 1
 | Code | Meaning                             |
 | ---- | ----------------------------------- |
 | 0    | Success                            |
-| 1    | Download or HTTP error (timeout, too many redirects, HTTP >= 400, `--max-bytes` exceeded, connection failure) |
-| 2    | Bad flags or usage error            |
+| 1    | Download or HTTP error (timeout, too many redirects, disallowed or invalid redirect target, HTTP >= 400, `--max-bytes` exceeded, connection failure) |
+| 2    | Bad flags or usage error (unknown flags, non-numeric limits, invalid URL, non-http(s) scheme, credentials over http, bad `--output` path) |
