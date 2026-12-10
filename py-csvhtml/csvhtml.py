@@ -142,7 +142,7 @@ def convert(args):
     """Run the conversion for parsed arguments. Returns the exit code."""
     try:
         rows = read_rows(args.input)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         print("csvhtml: cannot read {}: {}".format(args.input, exc), file=sys.stderr)
         return 2
     except csv.Error as exc:

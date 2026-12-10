@@ -175,6 +175,14 @@ def test_unterminated_quoted_field_exits_1(tmp_path, capsys):
     assert "invalid CSV" in capsys.readouterr().err
 
 
+def test_non_utf8_input_exits_2(tmp_path, capsys):
+    path = tmp_path / "latin1.csv"
+    path.write_bytes(b"Name,Age\nAl\xffce,30\n")
+    code = main(["--input", str(path)])
+    assert code == 2
+    assert "cannot read" in capsys.readouterr().err
+
+
 def test_stdout_write_failure_exits_2(tmp_path):
     csv_path = write_csv(tmp_path, "A,B\n1,2\n")
     module_dir = os.path.dirname(os.path.abspath(csvhtml.__file__))
