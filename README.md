@@ -8,7 +8,7 @@ blind spots.
 ## Layout
 
 - `go-tool/` — Go tool (JSON log analyzer CLI)
-- `py-tool/` — Python tool (CSV-to-JSON converter with validation)
+- `py-tool/` — Python tool (word-frequency CLI)
 - `ts-tool/` — TypeScript tool (Markdown-to-HTML converter)
 
 ## CI

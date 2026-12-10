@@ -1,0 +1,101 @@
+"""Unit tests for the wordfreq CLI."""
+
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+import wordfreq
+
+
+class CountWordsTest(unittest.TestCase):
+    def test_counts_simple_words(self):
+        self.assertEqual(
+            wordfreq.count_words("the cat and the dog and the bird"),
+            {"the": 3, "and": 2, "cat": 1, "dog": 1, "bird": 1},
+        )
+
+    def test_punctuation_and_whitespace_split_words(self):
+        counts = wordfreq.count_words("Hello, world! Hello\tworld.\nhello?")
+        self.assertEqual(counts, {"hello": 3, "world": 2})
+
+    def test_words_are_lowercased(self):
+        counts = wordfreq.count_words("The THE the tHe")
+        self.assertEqual(counts, {"the": 4})
+
+    def test_digits_count_as_words(self):
+        counts = wordfreq.count_words("42 42 answer 42")
+        self.assertEqual(counts, {"42": 3, "answer": 1})
+
+
+class SortingTest(unittest.TestCase):
+    def test_sorted_by_count_descending(self):
+        report = wordfreq.build_report(
+            {"b": 1, "a": 3, "c": 2}
+        )
+        self.assertEqual(list(report), ["a", "c", "b"])
+
+    def test_ties_sorted_alphabetically(self):
+        report = wordfreq.build_report(
+            {"dog": 2, "cat": 2, "ant": 2}
+        )
+        self.assertEqual(list(report), ["ant", "cat", "dog"])
+
+
+class FilterTest(unittest.TestCase):
+    def test_top_keeps_n_most_frequent(self):
+        report = wordfreq.build_report(
+            {"a": 5, "b": 4, "c": 3, "d": 2}, top=2
+        )
+        self.assertEqual(report, {"a": 5, "b": 4})
+
+    def test_min_length_skips_short_words(self):
+        counts = wordfreq.count_words("a bb ccc dd e", min_length=2)
+        self.assertEqual(counts, {"bb": 1, "ccc": 1, "dd": 1})
+
+
+class CliTest(unittest.TestCase):
+    def _write_input(self, content):
+        fd, path = tempfile.mkstemp(suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        self.addCleanup(os.unlink, path)
+        return path
+
+    def test_stdout_output_is_json(self):
+        path = self._write_input("one two two")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exit_code = wordfreq.main([path])
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(json.loads(buf.getvalue()), {"two": 2, "one": 1})
+
+    def test_output_flag_writes_file(self):
+        path = self._write_input("red green green")
+        out_fd, out_path = tempfile.mkstemp(suffix=".json")
+        os.close(out_fd)
+        self.addCleanup(os.unlink, out_path)
+        exit_code = wordfreq.main(
+            [path, "--output", out_path, "--top", "1"]
+        )
+        self.assertEqual(exit_code, 0)
+        with open(out_path, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data, {"green": 2})
+
+    def test_missing_file_returns_exit_code_1(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exit_code = wordfreq.main(["/no/such/file.txt"])
+        self.assertEqual(exit_code, 1)
+
+    def test_unknown_flag_exits_with_code_2(self):
+        with self.assertRaises(SystemExit) as ctx:
+            wordfreq.main(["--nope"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
