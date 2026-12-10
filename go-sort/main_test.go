@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -160,8 +161,12 @@ func TestRunWritesOutputFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("statting output file: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Errorf("output file mode = %o, want 600", got)
+	// Windows has no Unix permission bits; Go reports a writable file as
+	// 0666 there, so the owner-only mode is only asserted elsewhere.
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Errorf("output file mode = %o, want 600", got)
+		}
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("expected no stdout output when --output is set, got %q", stdout.String())
