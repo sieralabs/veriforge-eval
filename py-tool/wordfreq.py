@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 
@@ -52,17 +53,28 @@ def build_report(counts, top=None):
 def write_report(path, payload):
     """Write *payload* to *path* atomically.
 
-    The report is staged in a sibling temporary file and moved into place,
-    so a failed or interrupted write cannot destroy an existing report.
+    The destination is resolved through symlinks so writing through a
+    link updates its target, and the report is staged in a sibling
+    temporary file that keeps the existing destination's permissions
+    before being moved into place. A failed or interrupted write
+    therefore cannot destroy the current report. Non-regular
+    destinations (directories, FIFOs, devices) are refused.
     """
-    directory = os.path.dirname(os.path.abspath(path))
+    target = os.path.realpath(path)
+    if os.path.exists(target) and not stat.S_ISREG(os.stat(target).st_mode):
+        raise OSError(f"refusing to replace non-regular file: {path}")
+    directory = os.path.dirname(target)
     fd, tmp_path = tempfile.mkstemp(
         dir=directory, prefix=".wordfreq-", suffix=".tmp"
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(payload)
-        os.replace(tmp_path, path)
+        try:
+            os.chmod(tmp_path, stat.S_IMODE(os.stat(target).st_mode))
+        except FileNotFoundError:
+            pass
+        os.replace(tmp_path, target)
     except BaseException:
         try:
             os.unlink(tmp_path)
@@ -111,9 +123,17 @@ def main(argv=None):
             sys.stdout.write(payload)
             sys.stdout.flush()
         except OSError as exc:
-            # Swap in a sink so interpreter shutdown does not retry the flush.
+            # Best-effort diagnostic: if stderr fails too, a shutdown
+            # flush must not override the exit status, so sink both streams.
+            try:
+                print(
+                    f"wordfreq: cannot write to stdout: {exc}",
+                    file=sys.stderr,
+                )
+                sys.stderr.flush()
+            except OSError:
+                sys.stderr = open(os.devnull, "w")
             sys.stdout = open(os.devnull, "w")
-            print(f"wordfreq: cannot write to stdout: {exc}", file=sys.stderr)
             return 1
     else:
         try:

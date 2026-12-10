@@ -11,6 +11,10 @@ wordfreq input.txt [--output out.json] [--top N] [--min-length N]
 
 - `input.txt` — the text file to analyze.
 - `--output PATH` — write the JSON report to PATH instead of stdout.
+  The destination is resolved through symlinks and replaced atomically:
+  the existing file's permissions are preserved, and a failed write
+  leaves the previous report intact. Non-regular destinations
+  (directories, FIFOs, devices) are refused with exit code 1.
   Use `-` (the default) to print to stdout.
 - `--top N` — keep only the N most frequent words.
 - `--min-length N` — skip words shorter than N characters.

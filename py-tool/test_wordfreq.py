@@ -3,9 +3,10 @@
 import io
 import json
 import os
+import stat
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 import wordfreq
 
@@ -102,10 +103,65 @@ class CliTest(unittest.TestCase):
             exit_code = wordfreq.main([path])
         self.assertEqual(exit_code, 1)
 
+    def test_stdout_and_stderr_write_failure_returns_exit_code_1(self):
+        path = self._write_input("hello world")
+
+        class Broken(io.StringIO):
+            def write(self, s):
+                raise OSError("broken pipe")
+
+        with redirect_stdout(Broken()), redirect_stderr(Broken()):
+            exit_code = wordfreq.main([path])
+        self.assertEqual(exit_code, 1)
+
     def test_output_write_failure_returns_exit_code_1(self):
         path = self._write_input("hello world")
         exit_code = wordfreq.main([path, "--output", "/tmp"])
         self.assertEqual(exit_code, 1)
+
+
+class OutputDestinationTest(unittest.TestCase):
+    def _write_input(self, content):
+        fd, path = tempfile.mkstemp(suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        self.addCleanup(os.unlink, path)
+        return path
+
+    def test_output_preserves_existing_permissions(self):
+        path = self._write_input("a b a")
+        fd, out_path = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        os.chmod(out_path, 0o666)
+        self.addCleanup(os.unlink, out_path)
+        exit_code = wordfreq.main([path, "--output", out_path])
+        self.assertEqual(exit_code, 0)
+        mode = stat.S_IMODE(os.stat(out_path).st_mode)
+        self.assertEqual(mode, 0o666)
+
+    def test_output_follows_symlink_to_target(self):
+        path = self._write_input("a b a")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "report.json")
+            link = os.path.join(tmpdir, "link.json")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("{}")
+            os.symlink(target, link)
+            exit_code = wordfreq.main([path, "--output", link])
+            self.assertEqual(exit_code, 0)
+            self.assertTrue(os.path.islink(link))
+            with open(target, encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertEqual(data, {"a": 2, "b": 1})
+
+    def test_output_refuses_fifo(self):
+        path = self._write_input("hello world")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fifo = os.path.join(tmpdir, "report.fifo")
+            os.mkfifo(fifo)
+            exit_code = wordfreq.main([path, "--output", fifo])
+            self.assertEqual(exit_code, 1)
+            self.assertTrue(stat.S_ISFIFO(os.stat(fifo).st_mode))
 
     def test_unknown_flag_exits_with_code_2(self):
         with self.assertRaises(SystemExit) as ctx:
