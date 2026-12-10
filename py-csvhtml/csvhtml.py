@@ -79,8 +79,22 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def set_field_size_limit():
+    """Raise the csv field-size limit so large valid fields are accepted.
+
+    The module default (131072 bytes) rejects perfectly valid quoted
+    fields. sys.maxsize is the natural limit; on platforms where it
+    overflows the C long, fall back to the largest portable value.
+    """
+    try:
+        csv.field_size_limit(sys.maxsize)
+    except OverflowError:
+        csv.field_size_limit(2**31 - 1)
+
+
 def read_rows(path):
     """Read the CSV file and return its rows as a list of lists."""
+    set_field_size_limit()
     with open(path, newline="", encoding="utf-8") as handle:
         # strict=True rejects malformed input such as an unterminated
         # quoted field instead of silently accepting a partial row.
@@ -127,9 +141,14 @@ def build_page(title, table_html):
 def write_stdout(page):
     """Write the page to stdout and abort with exit code 2 on failure."""
     try:
+        # The page declares <meta charset="utf-8">; force the same
+        # encoding on stdout so non-ASCII cells survive even when the
+        # ambient locale is ASCII (e.g. LC_ALL=C).
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
         sys.stdout.write(page)
         sys.stdout.flush()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         print("csvhtml: cannot write to stdout: {}".format(exc), file=sys.stderr)
         sys.stderr.flush()
         # Exit hard: interpreter shutdown would retry the failed flush

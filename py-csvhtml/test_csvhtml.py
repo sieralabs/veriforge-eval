@@ -183,6 +183,42 @@ def test_non_utf8_input_exits_2(tmp_path, capsys):
     assert "cannot read" in capsys.readouterr().err
 
 
+def test_large_quoted_field_accepted(tmp_path, capsys):
+    big = "x" * 200000  # exceeds the csv module's 128KB default limit
+    run(tmp_path, "Name,Data\nA,{}\n".format(big))
+    page = capsys.readouterr().out
+    assert big in page
+
+
+def test_stdout_writes_utf8_in_ascii_locale(tmp_path):
+    # The page declares utf-8; stdout must not be limited to the
+    # ASCII encoding implied by the C locale.
+    path = tmp_path / "in.csv"
+    path.write_text("Name,City\nAlice,Bérlín\n", encoding="utf-8")
+    module_dir = os.path.dirname(os.path.abspath(csvhtml.__file__))
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("PYTHON", "LC_", "LANG"))
+    }
+    env.update(
+        {
+            "LC_ALL": "C",
+            "LANG": "C",
+            "PYTHONUTF8": "0",
+            "PYTHONCOERCECLOCALE": "0",
+            "PATH": os.environ.get("PATH", ""),
+        }
+    )
+    proc = subprocess.run(
+        [sys.executable, os.path.join(module_dir, "csvhtml.py"), "--input", str(path)],
+        env=env,
+        capture_output=True,
+    )
+    assert proc.returncode == 0
+    assert "Bérlín" in proc.stdout.decode("utf-8")
+
+
 def test_stdout_write_failure_exits_2(tmp_path):
     csv_path = write_csv(tmp_path, "A,B\n1,2\n")
     module_dir = os.path.dirname(os.path.abspath(csvhtml.__file__))
