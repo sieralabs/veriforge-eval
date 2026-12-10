@@ -670,6 +670,80 @@ func TestSymlinkExpansionBudget(t *testing.T) {
 	}
 }
 
+func TestOutputSymlinkSameEntryAsInputRefused(t *testing.T) {
+	// --output naming the same symlink entry as --left must be refused,
+	// even though the rename would only replace the entry.
+	base := t.TempDir()
+	target := filepath.Join(base, "doc.json")
+	otherPath := filepath.Join(base, "other.json")
+	if err := os.WriteFile(target, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inLink := filepath.Join(base, "in-link.json")
+	if err := os.Symlink(target, inLink); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut strings.Builder
+	code := run([]string{"--left", inLink, "--right", otherPath, "--output", inLink}, &out, &errOut)
+	if code != exitUsage {
+		t.Errorf("exit code = %d, want %d (destination is the input symlink entry)", code, exitUsage)
+	}
+	if fi, err := os.Lstat(inLink); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("input symlink entry was replaced despite the alias refusal")
+	}
+}
+
+func TestStagingEntrySwapRefusesToPublish(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	tmpName, f, err := openTempFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(`{"staged": true}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A second entry created inside the same root takes the staging name,
+	// as a concurrent participant would.
+	other, err := root.OpenFile("other", os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Write([]byte(`{"intruder": true}`)); err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	if err := root.Rename("other", tmpName); err != nil {
+		t.Fatal(err)
+	}
+
+	err = publishStaged(root, f, tmpName, "out.json")
+	if err == nil {
+		t.Fatal("expected refusal when the staging entry was replaced")
+	}
+	if _, statErr := root.Lstat("out.json"); statErr == nil {
+		t.Error("output was published despite the staging entry swap")
+	}
+	// The staged descriptor's bytes are still only the staged document.
+	data, err := os.ReadFile(filepath.Join(dir, tmpName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(data)) != `{"intruder": true}` {
+		t.Errorf("unexpected content at the staging name: %s", data)
+	}
+}
+
 func TestOutputReplacedAtomically(t *testing.T) {
 	dir := t.TempDir()
 	leftPath := filepath.Join(dir, "left.json")

@@ -261,17 +261,38 @@ func writeOutput(dest string, data []byte, inputs []string, stdout io.Writer) er
 	if _, err := f.Write(data); err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := root.Chmod(tmpName, 0o600); err != nil {
-		return err
-	}
-	if err := root.Rename(tmpName, base); err != nil {
+	if err := publishStaged(root, f, tmpName, base); err != nil {
 		return err
 	}
 	published = true
 	return nil
+}
+
+// publishStaged fixes the permissions on the open staging descriptor, then
+// renames the staging entry to base. The permissions are applied to the
+// descriptor, not the name, and the entry is verified to still name the
+// staged file right before the rename, so a participant who replaced the
+// staging entry after the write cannot have a different file published or
+// re-permissioned.
+func publishStaged(root *os.Root, f *os.File, tmpName, base string) error {
+	if err := f.Chmod(0o600); err != nil {
+		return err
+	}
+	staged, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	named, err := root.Lstat(tmpName)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(staged, named) {
+		return errors.New("staging file was replaced; refusing to publish")
+	}
+	return root.Rename(tmpName, base)
 }
 
 // checkDestination refuses the rename when the destination entry inside the
@@ -472,15 +493,23 @@ func samePath(a, b string) bool {
 }
 
 // outputAliasesInput reports whether publishing to dest would overwrite an
-// input document. A destination whose final component is a symlink never
-// aliases an input: the rename replaces the symlink entry and leaves the
-// target untouched. Aliases through symlinked parent directories are still
-// caught, and the rooted publication rechecks the destination entry.
+// input document. The destination is refused when it names the same
+// directory entry as an input, even when that entry is a symlink: publishing
+// would replace the input's own entry. When the destination's final component
+// is a distinct symlink entry, its target is never touched by the rename, so
+// a destination pointing at an input document is allowed; aliases through
+// symlinked parent directories are still caught.
 func outputAliasesInput(dest string, inputs []string) bool {
-	if fi, err := os.Lstat(dest); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return false
-	}
+	destFi, destErr := os.Lstat(dest)
 	for _, in := range inputs {
+		if destErr == nil {
+			if inFi, err := os.Lstat(in); err == nil && os.SameFile(destFi, inFi) {
+				return true
+			}
+		}
+		if destErr == nil && destFi.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
 		if samePath(dest, in) {
 			return true
 		}
