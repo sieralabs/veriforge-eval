@@ -184,6 +184,28 @@ def format_json(data, indent=2, sort_keys=False):
     return _encode(data, indent, sort_keys, 0)
 
 
+def _copy_access_acl(source, target):
+    """Copy source's POSIX access ACL onto target.
+
+    Returns False when source has no extended ACL or the platform
+    cannot report ACLs (mode-bit preservation is then sufficient).
+    Raises OSError when an ACL exists but cannot be copied, in which
+    case the destination must not be replaced: the mode bits cannot
+    represent an extended ACL, and a plain chmod could grant the owning
+    group access that the ACL's group entry denied.
+    """
+    getxattr = getattr(os, "getxattr", None)
+    setxattr = getattr(os, "setxattr", None)
+    if getxattr is None or setxattr is None:
+        return False
+    try:
+        acl = getxattr(source, "system.posix_acl_access")
+    except OSError:
+        return False
+    setxattr(target, "system.posix_acl_access", acl)
+    return True
+
+
 def write_output(path, text):
     """Write text to path, replacing the destination only on success.
 
@@ -229,6 +251,12 @@ def write_output(path, text):
             # unchanged.
             os.chown(tmp_path, existing.st_uid, existing.st_gid)
             os.chmod(tmp_path, existing.st_mode & 0o7777)
+            # Copy any extended POSIX access ACL verbatim; the mode bits
+            # above cannot represent it, and leaving it behind would
+            # grant the owning group whatever the mode bits imply. An
+            # OSError here also routes to the error handler, leaving the
+            # destination unchanged.
+            _copy_access_acl(path, tmp_path)
         os.replace(tmp_path, path)
     except OSError as exc:
         if tmp_path is not None:

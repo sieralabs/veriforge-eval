@@ -136,6 +136,9 @@ class CliTests(unittest.TestCase):
         self.assertIn(b"not valid UTF-8", proc.stderr)
         self.assertNotIn(b"Traceback", proc.stderr)
 
+    @unittest.skipUnless(
+        hasattr(os, "chown"), "requires os.chown to preserve owner and group"
+    )
     def test_output_preserves_existing_destination_permissions(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_path = os.path.join(tmp, "out.json")
@@ -262,6 +265,36 @@ class WriteOutputTests(unittest.TestCase):
         finally:
             if real_chown is not None:
                 os.chown = real_chown
+
+
+    def test_output_preserves_extended_posix_acl(self):
+        # Minimal extended ACL: owner r--, owning group ---, mask r--,
+        # other ---. The owning group must not gain the read access the
+        # mask displays in the mode bits.
+        import struct
+        acl = struct.pack("<I", 2) + b"".join(
+            struct.pack("<HHI", tag, perm, 0xFFFFFFFF)
+            for tag, perm in ((1, 4), (4, 0), (16, 4), (32, 0))
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "out.json")
+            with open(out_path, "w", encoding="utf-8") as fh:
+                fh.write("old")
+            try:
+                os.setxattr(out_path, "system.posix_acl_access", acl)
+                normalized = os.getxattr(
+                    out_path, "system.posix_acl_access")
+            except (OSError, AttributeError):
+                self.skipTest(
+                    "filesystem or platform without POSIX ACL support")
+            proc = run_cli(["--output", out_path], input_text='{"a": 1}')
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(
+                os.getxattr(out_path, "system.posix_acl_access"),
+                normalized,
+            )
+            with open(out_path, "r", encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), '{\n  "a": 1\n}\n')
 
 
 if __name__ == "__main__":
