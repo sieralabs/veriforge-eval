@@ -14,10 +14,11 @@ result to a file or to stdout:
 - **Scalars**: when both sides have the same key with different scalar
   values, the **right side wins** and the conflict is recorded in the
   conflict report (key path, left value, right value).
-- **Arrays**: arrays are **replaced wholesale** by the right side; the left
-  array is never merged element by element, and no conflict entry is
-  recorded for this replacement, even when the left side holds a different
-  type (object or scalar) under the same key.
+- **Arrays**: when the **right side holds an array**, it replaces the left
+  value wholesale; no conflict entry is recorded for this replacement, even
+  when the left side holds an object or scalar under the same key. When the
+  left side holds an array and the right side holds a non-array, the right
+  side wins and the conflict is recorded.
 - **Keys present only on one side** are carried through to the merged
   document unchanged.
 
