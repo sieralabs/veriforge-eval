@@ -113,6 +113,7 @@ def parse_json(text):
     return json.loads(
         text,
         parse_float=_RawNumber,
+        parse_int=_RawNumber,
         parse_constant=_reject_constant,
         object_pairs_hook=_object_pairs,
     )

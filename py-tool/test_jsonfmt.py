@@ -145,6 +145,17 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, token + "\n")
 
+    def test_preserves_huge_integer_verbatim(self):
+        token = "1" + "0" * 5000
+        proc = run_cli(input_text=token)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, token + "\n")
+
+    def test_preserves_negative_zero(self):
+        proc = run_cli(input_text="-0")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, "-0\n")
+
 
 if __name__ == "__main__":
     unittest.main()
