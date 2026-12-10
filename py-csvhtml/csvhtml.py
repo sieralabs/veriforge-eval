@@ -1,0 +1,150 @@
+"""csvhtml: a small CSV-to-HTML table converter.
+
+Reads a CSV file and writes a standalone HTML page containing the data as
+a table: the first CSV row becomes the ``<thead>`` header row, the
+remaining rows go into ``<tbody>``.
+
+With ``--linkify``, cells that look like URLs are rendered as clickable
+``<a>`` links. With ``--title``, the page gets a title. Without
+``--output``, the page is written to stdout.
+
+Exit codes:
+    0  the CSV was converted successfully
+    1  the input was not valid CSV
+    2  a file error: the input could not be read or the output not written
+
+Usage:
+    python3 csvhtml.py --input data.csv [--output out.html] [--title T] [--linkify]
+"""
+
+import argparse
+import csv
+import re
+import sys
+
+# A scheme prefix such as "https:" / "mailto:", or a protocol-relative
+# URL such as "//example.com/x".
+URL_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.\-]*:|//)\S*$")
+
+DEFAULT_TITLE = "CSV table"
+
+PAGE_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<style>
+body {{ font-family: system-ui, sans-serif; margin: 2rem; }}
+table {{ border-collapse: collapse; }}
+th, td {{ border: 1px solid #999; padding: 0.4rem 0.8rem; text-align: left; }}
+thead {{ background: #eee; }}
+</style>
+</head>
+<body>
+<h1>{title}</h1>
+{table}
+</body>
+</html>
+"""
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="csvhtml",
+        description="Convert a CSV file to a standalone HTML table page.",
+    )
+    parser.add_argument(
+        "--input",
+        required=True,
+        help="path to the input CSV file",
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="path to write the HTML page to (defaults to stdout)",
+    )
+    parser.add_argument(
+        "--title",
+        default=DEFAULT_TITLE,
+        help="title for the HTML page (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--linkify",
+        action="store_true",
+        help="render cells that look like URLs as clickable links",
+    )
+    return parser.parse_args(argv)
+
+
+def read_rows(path):
+    """Read the CSV file and return its rows as a list of lists."""
+    with open(path, newline="", encoding="utf-8") as handle:
+        return [row for row in csv.reader(handle)]
+
+
+def is_url(value):
+    """Return True when the cell value looks like a URL."""
+    return bool(URL_RE.match(value))
+
+
+def render_cell(value, linkify):
+    """Render one cell value as HTML."""
+    if linkify and is_url(value):
+        return '<a href="{}">{}</a>'.format(value, value)
+    return value
+
+
+def render_table(rows, linkify=False):
+    """Render the CSV rows as a <table> with <thead> and <tbody>."""
+    header, body = rows[0] if rows else [], rows[1:]
+    cells = "".join(
+        "<th>{}</th>".format(render_cell(c, linkify)) for c in header
+    )
+    out = ["<table>", "<thead><tr>{}</tr></thead>".format(cells), "<tbody>"]
+    for row in body:
+        cells = "".join(
+            "<td>{}</td>".format(render_cell(c, linkify)) for c in row
+        )
+        out.append("<tr>{}</tr>".format(cells))
+    out.append("</tbody>")
+    out.append("</table>")
+    return "\n".join(out)
+
+
+def build_page(title, table_html):
+    """Wrap the rendered table in a standalone HTML page."""
+    return PAGE_TEMPLATE.format(title=title, table=table_html)
+
+
+def convert(args):
+    """Run the conversion for parsed arguments. Returns the exit code."""
+    try:
+        rows = read_rows(args.input)
+    except OSError as exc:
+        print("csvhtml: cannot read {}: {}".format(args.input, exc), file=sys.stderr)
+        return 2
+    except csv.Error as exc:
+        print("csvhtml: invalid CSV in {}: {}".format(args.input, exc), file=sys.stderr)
+        return 1
+
+    page = build_page(args.title, render_table(rows, linkify=args.linkify))
+
+    if args.output is None:
+        sys.stdout.write(page)
+        return 0
+    try:
+        with open(args.output, "w", encoding="utf-8") as handle:
+            handle.write(page)
+    except OSError as exc:
+        print("csvhtml: cannot write {}: {}".format(args.output, exc), file=sys.stderr)
+        return 2
+    return 0
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    return convert(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

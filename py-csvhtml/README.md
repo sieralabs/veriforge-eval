@@ -1,0 +1,89 @@
+# csvhtml — CSV to HTML table converter
+
+`csvhtml` reads a CSV file and writes a simple standalone HTML page
+containing the data as a `<table>`: the first CSV row becomes the `<thead>`
+header row, the remaining rows are rendered into a `<tbody>`. The output
+page is self-contained (inline styles, no external assets), so it can be
+opened directly in a browser or embedded elsewhere.
+
+## Usage
+
+```sh
+python3 csvhtml.py --input data.csv
+```
+
+With output and title:
+
+```sh
+python3 csvhtml.py --input data.csv --output table.html --title "Q3 Sales"
+```
+
+Turn URL-looking cells into clickable links:
+
+```sh
+python3 csvhtml.py --input links.csv --linkify
+```
+
+## Flags
+
+| Flag | Required | Description |
+| --- | --- | --- |
+| `--input <path>` | yes | CSV file to read. |
+| `--output <path>` | no | Write the HTML page to this path. Defaults to stdout. |
+| `--title <text>` | no | Title for the page (used for `<title>` and the `<h1>` heading). Defaults to `CSV table`. |
+| `--linkify` | no | Render cells that look like URLs (e.g. `https://example.com`) as clickable `<a>` links. |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | The CSV was converted successfully. |
+| `1` | The input was not valid CSV. |
+| `2` | A file error: the input could not be read or the output not written. |
+
+## Example
+
+Input (`data.csv`):
+
+```csv
+Name,Age,City
+Alice,30,Berlin
+Bob,25,Oslo
+```
+
+Command:
+
+```sh
+python3 csvhtml.py --input data.csv --title "People"
+```
+
+Output (abbreviated):
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>People</title>
+...
+</head>
+<body>
+<h1>People</h1>
+<table>
+<thead><tr><th>Name</th><th>Age</th><th>City</th></tr></thead>
+<tbody>
+<tr><td>Alice</td><td>30</td><td>Berlin</td></tr>
+<tr><td>Bob</td><td>25</td><td>Oslo</td></tr>
+</tbody>
+</table>
+</body>
+</html>
+```
+
+## Tests
+
+The test suite uses [pytest](https://docs.pytest.org/):
+
+```sh
+python3 -m pytest py-csvhtml -v
+```
