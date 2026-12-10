@@ -1,0 +1,79 @@
+# addrcheck
+
+A small TypeScript CLI that validates and normalizes addresses. It reads
+addresses one per line from a file or stdin and reports for each line
+whether it is a valid email address, a valid URL, or neither.
+
+## Usage
+
+```sh
+npm run build
+
+# from a file
+node dist/index.js --input addresses.txt
+
+# from stdin
+printf 'user@example.com\nhttps://example.com\n' | node dist/index.js
+```
+
+Output is one line per input line:
+
+```
+user@example.com -> valid email
+https://example.com -> valid url
+not an address -> invalid
+```
+
+## Flags
+
+| Flag | Description |
+| --- | --- |
+| `--input <path>` | Read addresses from a file. Default: stdin. |
+| `--format <email\|url\|auto>` | Check every line as an email (`email`), a URL (`url`), or let the tool guess (`auto`, the default). |
+| `--normalize` | Also print the normalized form of each address. |
+
+With `--format email`, a URL such as `https://example.com` is reported as
+`invalid` because it is not an email address, and vice versa with
+`--format url`.
+
+With `--normalize`, each line gains the normalized form (lowercased,
+trimmed):
+
+```
+User.Name@Example.COM -> valid email | normalized: user.name@example.com
+HTTPS://Example.COM/ -> valid url | normalized: https://example.com
+```
+
+For URLs, a trailing slash on a bare origin is dropped
+(`https://example.com/` -> `https://example.com`).
+
+## Exit codes
+
+- `0` — every line was processed (even if some lines were invalid)
+- `1` — the input could not be read
+- `2` — usage error (unknown flag, bad `--format` value, no input on a terminal)
+
+## Examples
+
+```sh
+# Classify a mixed batch with normalization
+printf 'user@example.com\nhttps://example.com\nnope\n' | node dist/index.js --normalize
+
+# Only accept URLs
+printf 'https://example.com\nuser@example.com\n' | node dist/index.js --format url
+
+# Validate a file of email addresses
+node dist/index.js --input emails.txt --format email
+```
+
+## Development
+
+```sh
+npm install      # install devDependencies
+npm run build    # compile src/ to dist/
+npm test         # run the test suite (node --test on dist/)
+```
+
+Layout: `src/address.ts` (validation and normalization), `src/cli.ts`
+(argument parsing and I/O), `src/index.ts` (entry point), and tests next to
+the code in `src/*.test.ts`.
