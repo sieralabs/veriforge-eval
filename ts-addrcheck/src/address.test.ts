@@ -38,6 +38,9 @@ test("invalid emails fail", () => {
     "user..name@example.com",
     ".user@example.com",
     "user.@example.com",
+    "user@example.com/path",
+    "user@example.com?q=1",
+    "user@exa%mple.com",
   ];
   for (const addr of invalid) {
     assert.equal(isEmail(addr), false, addr);

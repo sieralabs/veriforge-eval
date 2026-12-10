@@ -45,10 +45,22 @@ function isDotAtom(s: string): boolean {
 // internationalized TLD .рф.
 const PUNYCODE_LABEL_RE = /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
-// A domain: two or more dot-separated labels. The string is validated
-// and measured in its IDNA ASCII form, because the DNS length limits
+// A Unicode label: letters, digits, combining marks, and inner
+// hyphens. Rejecting URL syntax (/, ?, #, backslashes, percent
+// escapes) here is essential: domainToASCII stops at those characters
+// instead of failing.
+const UNICODE_LABEL_RE = /^[\p{L}\p{N}]([\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
+
+// A domain: two or more dot-separated labels. The labels are checked
+// in their Unicode form first, then the string is validated and
+// measured in its IDNA ASCII form, because the DNS length limits
 // apply to the encoded A-labels, not to the Unicode form (RFC 5890).
 function isDomain(s: string): boolean {
+  if (s === "") return false;
+  const uniLabels = s.split(".");
+  if (uniLabels.length < 2 || !uniLabels.every((l) => UNICODE_LABEL_RE.test(l))) {
+    return false;
+  }
   const ascii = domainToASCII(s);
   if (ascii === null || ascii === "") return false;
   if (ascii.length > 253) return false;

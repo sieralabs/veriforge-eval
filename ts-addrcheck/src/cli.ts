@@ -9,25 +9,34 @@ export const MAX_RECORD_BYTES = 64 * 1024;
 export class RecordLimitError extends Error {}
 
 // Stream records (one per line, LF or CRLF terminated) through a
-// fixed-size buffer. A record without a terminator longer than
-// MAX_RECORD_BYTES fails with a controlled error rather than
-// exhausting memory.
+// fixed-size buffer. A record longer than MAX_RECORD_BYTES fails with
+// a controlled error rather than exhausting memory; the limit is
+// measured in UTF-8 bytes, not UTF-16 code units.
 function* readRecords(fd: number): Generator<string> {
   const chunk = Buffer.alloc(64 * 1024);
   const decoder = new StringDecoder("utf8");
   let pending = "";
+  let pendingBytes = 0;
   for (;;) {
     const n = readSync(fd, chunk, 0, chunk.length, null);
     if (n === 0) break;
+    pendingBytes += n;
     pending += decoder.write(chunk.subarray(0, n));
     let nl = pending.indexOf("\n");
     while (nl !== -1) {
       const line = pending.slice(0, nl);
       pending = pending.slice(nl + 1);
+      const lineBytes = Buffer.byteLength(line);
+      pendingBytes -= lineBytes + 1;
+      if (lineBytes > MAX_RECORD_BYTES) {
+        throw new RecordLimitError(
+          `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
+        );
+      }
       yield line.endsWith("\r") ? line.slice(0, -1) : line;
       nl = pending.indexOf("\n");
     }
-    if (pending.length > MAX_RECORD_BYTES) {
+    if (pendingBytes > MAX_RECORD_BYTES) {
       throw new RecordLimitError(
         `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
       );
@@ -35,6 +44,11 @@ function* readRecords(fd: number): Generator<string> {
   }
   const tail = pending + decoder.end();
   if (tail !== "") {
+    if (Buffer.byteLength(tail) > MAX_RECORD_BYTES) {
+      throw new RecordLimitError(
+        `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
+      );
+    }
     yield tail.endsWith("\r") ? tail.slice(0, -1) : tail;
   }
 }

@@ -83,9 +83,12 @@ test("crlf input lines do not leave a carriage return in the output", () => {
 });
 
 test("an oversized record fails with a controlled error, not exhaustion", () => {
-  const r = runCli([], "x".repeat(70000));
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /exceeds the 65536-byte limit/);
+  // Unterminated and terminated oversized records both fail.
+  for (const bomb of ["x".repeat(70000), "x".repeat(70000) + "\n", "é".repeat(35000)]) {
+    const r = runCli([], bomb);
+    assert.equal(r.status, 1, JSON.stringify(bomb.slice(0, 20)));
+    assert.match(r.stderr, /exceeds the 65536-byte limit/);
+  }
   // A large batch of normal records still streams through fine.
   const big = "user@example.com\n".repeat(20000);
   const ok = runCli([], big);
