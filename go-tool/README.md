@@ -13,7 +13,8 @@ result to a file or to stdout:
   the other is not, the right side wins and the conflict is recorded.
 - **Scalars**: when both sides have the same key with different scalar
   values, the **right side wins** and the conflict is recorded in the
-  conflict report (key path, left value, right value).
+  conflict report (key path, left value, right value). Exception: when
+  the right side holds an array, no conflict is recorded (see Arrays).
 - **Arrays**: when the **right side holds an array**, it replaces the left
   value wholesale; no conflict entry is recorded for this replacement, even
   when the left side holds an object or scalar under the same key. When the
@@ -71,11 +72,16 @@ $ jsonmerge --left left.json --right right.json --output -
 
 ## Exit codes
 
-| Code | Meaning                              |
-| ---- | ------------------------------------ |
-| 0    | success (conflicts may still exist) |
-| 1    | invalid JSON or unreadable file     |
-| 2    | bad flags / usage error             |
+| Code | Meaning                                                           |
+| ---- | ---------------------------------------------------------------- |
+| 0    | success (conflicts may still exist)                              |
+| 1    | invalid JSON, unreadable input, or an output/report write failure |
+| 2    | bad flags / usage error                                          |
+
+Exit code 1 covers write failures for the output file and, when
+`--report` was requested, for the conflict report; the report is written
+after the output file, so a report failure can occur once the output has
+already been published.
 
 ## Development
 

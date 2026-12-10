@@ -600,6 +600,44 @@ func TestOutputSymlinkToInputEntryReplaced(t *testing.T) {
 	}
 }
 
+func TestSymlinkTargetParentRefResolvesThroughWalk(t *testing.T) {
+	// A parent reference inside a symlink target (s -> "sub/..") resolves
+	// against the link's directory, and symlink targets are resolved through
+	// the same permission-enforcing walk as the rest of the path.
+	base := t.TempDir()
+	sub := filepath.Join(base, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub/..", filepath.Join(base, "s")); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolveDirPath(filepath.Join(base, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != want {
+		t.Errorf("resolveDirPath(s -> \"sub/..\") = %s, want %s", resolved, want)
+	}
+}
+
+func TestSymlinkLoopRejected(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("b", filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a", filepath.Join(dir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveDirPath(filepath.Join(dir, "a")); err == nil {
+		t.Error("expected an error for a symlink loop")
+	}
+}
+
 func TestOutputReplacedAtomically(t *testing.T) {
 	dir := t.TempDir()
 	leftPath := filepath.Join(dir, "left.json")

@@ -337,11 +337,25 @@ func splitPath(p string) (string, string) {
 	return ".", s
 }
 
+// symlinkLimit bounds symlink resolution depth, like the kernel's ELOOP limit.
+const symlinkLimit = 40
+
 // resolveDirPath resolves dir component by component, the way the filesystem
 // resolves paths: symlinks are followed as they are encountered, so a parent
 // reference after a symlink refers to the target's parent, not the
 // symlink's lexical parent.
 func resolveDirPath(dir string) (string, error) {
+	return resolveDir(dir, 0)
+}
+
+// resolveDir implements resolveDirPath. Symlink targets are resolved through
+// this same walk rather than the standard library walker, which reduces
+// parent references without enforcing the search permissions the kernel
+// would check. depth bounds nested symlink resolution.
+func resolveDir(dir string, depth int) (string, error) {
+	if depth > symlinkLimit {
+		return "", fmt.Errorf("resolve %s: too many levels of symbolic links", dir)
+	}
 	parts := strings.Split(filepath.ToSlash(dir), "/")
 	var cur []string
 	if filepath.IsAbs(dir) {
@@ -383,15 +397,25 @@ func resolveDirPath(dir string) (string, error) {
 				return "", err
 			}
 			if fi.Mode()&os.ModeSymlink != 0 {
-				target, err := filepath.EvalSymlinks(full)
+				target, err := os.Readlink(full)
 				if err != nil {
 					return "", err
 				}
-				cur = strings.Split(strings.Trim(filepath.ToSlash(target), "/"), "/")
+				if !filepath.IsAbs(target) {
+					// A relative link target is resolved against the
+					// directory containing the link.
+					parent := "/" + strings.Join(cur[:len(cur)-1], "/")
+					target = parent + "/" + target
+				}
+				resolved, err := resolveDir(target, depth+1)
+				if err != nil {
+					return "", err
+				}
+				cur = strings.Split(strings.Trim(resolved, "/"), "/")
 				if len(cur) == 1 && cur[0] == "" {
 					cur = nil
 				}
-				if fi, err = os.Lstat(target); err != nil {
+				if fi, err = os.Lstat(resolved); err != nil {
 					return "", err
 				}
 			}
