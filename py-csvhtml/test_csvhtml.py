@@ -268,6 +268,34 @@ def test_new_output_file_is_private(tmp_path):
     assert stat.S_IMODE(out_path.stat().st_mode) == 0o600
 
 
+def test_staged_file_stays_private_until_publication(tmp_path, monkeypatch):
+    csv_path = write_csv(tmp_path, "A,B\n1,2\n")
+    out_path = tmp_path / "out.html"
+    out_path.write_text("OLD", encoding="utf-8")
+    out_path.chmod(0o644)
+    modes_at_write = []
+    real_fdopen = os.fdopen
+
+    def spy_fdopen(fd, *args, **kwargs):
+        handle = real_fdopen(fd, *args, **kwargs)
+        real_write = handle.write
+
+        def write(text):
+            modes_at_write.append(stat.S_IMODE(os.fstat(fd).st_mode))
+            return real_write(text)
+
+        handle.write = write
+        return handle
+
+    monkeypatch.setattr(os, "fdopen", spy_fdopen)
+    code = main(["--input", csv_path, "--output", str(out_path)])
+    assert code == 0
+    # Private (0600) while the staged data is being written...
+    assert modes_at_write and all(m == 0o600 for m in modes_at_write)
+    # ...and the published file carries the destination's original mode.
+    assert stat.S_IMODE(out_path.stat().st_mode) == 0o644
+
+
 def test_stdout_write_failure_exits_2(tmp_path):
     csv_path = write_csv(tmp_path, "A,B\n1,2\n")
     module_dir = os.path.dirname(os.path.abspath(csvhtml.__file__))

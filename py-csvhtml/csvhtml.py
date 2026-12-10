@@ -170,10 +170,10 @@ def write_file(path, page):
     directory first and rename it into place.
 
     Permissions: the staged file stays private (mkstemp creates it with
-    mode 0600). When the destination already exists, its current mode is
-    preserved, applied to the open file descriptor rather than by
-    pathname. A new destination therefore stays private instead of
-    inheriting a umask-derived mode.
+    mode 0600) until its data is complete; the destination's current
+    mode is then carried over, applied to the open file descriptor
+    rather than by pathname. A new destination therefore stays private
+    instead of inheriting a umask-derived mode.
     """
     directory = os.path.dirname(os.path.abspath(path))
     try:
@@ -185,9 +185,12 @@ def write_file(path, page):
     )
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
+            handle.write(page)
+            handle.flush()
+            # Apply the destination's mode only after the data is on
+            # disk, so the staged file stays private while writing.
             if dest_mode is not None:
                 os.fchmod(tmp_fd, dest_mode)
-            handle.write(page)
         os.replace(tmp_path, path)
     except BaseException:
         with contextlib.suppress(OSError):
