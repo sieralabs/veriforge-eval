@@ -4,24 +4,44 @@ Reads JSON from a file (or stdin when no file is given), validates it by
 parsing, and prints the document back out pretty-printed. The output can
 also be written to a file with ``--output``.
 
-Numbers are parsed with decimal arithmetic and re-emitted with their
-exact value, so reformatting a document never changes a numeric value.
-The non-standard constants ``NaN``, ``Infinity`` and ``-Infinity`` are
-rejected as invalid JSON.
+Numbers are kept as their exact source tokens and re-emitted verbatim,
+so reformatting a document never changes a numeric value, whatever its
+size or exponent. The non-standard constants ``NaN``, ``Infinity`` and
+``-Infinity`` are rejected as invalid JSON, as are objects with
+duplicate member names.
 
 Exit codes:
     0  the input was valid JSON and was formatted
     1  the input was not valid JSON
-    2  the input file could not be read
+    2  a file error: the input could not be read or the output not written
 
 Usage:
     python3 -m jsonfmt [--indent N] [--sort-keys] [--output PATH] [file]
 """
 
 import argparse
-import decimal
 import json
 import sys
+
+
+class _RawNumber:
+    """A JSON number kept as its exact source token."""
+
+    __slots__ = ("token",)
+
+    def __init__(self, token):
+        self.token = token
+
+    def __eq__(self, other):
+        return (
+            isinstance(other, _RawNumber) and self.token == other.token
+        )
+
+    def __hash__(self):
+        return hash(self.token)
+
+    def __repr__(self):
+        return self.token
 
 
 def parse_args(argv=None):
@@ -86,13 +106,13 @@ def _object_pairs(pairs):
 
 
 def parse_json(text):
-    """Parse JSON text, keeping numeric values exact.
+    """Parse JSON text, keeping numbers as their exact source tokens.
 
     Raises ValueError (including json.JSONDecodeError) for invalid input.
     """
     return json.loads(
         text,
-        parse_float=decimal.Decimal,
+        parse_float=_RawNumber,
         parse_constant=_reject_constant,
         object_pairs_hook=_object_pairs,
     )
@@ -110,10 +130,8 @@ def _encode(value, indent, sort_keys, depth):
         return json.dumps(value)
     if isinstance(value, int):
         return str(value)
-    if isinstance(value, decimal.Decimal):
-        if not value.is_finite():
-            raise ValueError("cannot serialize non-finite number %s" % value)
-        return str(value)
+    if isinstance(value, _RawNumber):
+        return value.token
     if isinstance(value, float):
         if value != value or value in (float("inf"), float("-inf")):
             raise ValueError("cannot serialize non-finite number %r" % value)
@@ -158,8 +176,15 @@ def main(argv=None):
         raise SystemExit(1) from None
     pretty = format_json(data, indent=args.indent, sort_keys=args.sort_keys)
     if args.output:
-        with open(args.output, "w", encoding="utf-8") as fh:
-            fh.write(pretty + "\n")
+        try:
+            with open(args.output, "w", encoding="utf-8") as fh:
+                fh.write(pretty + "\n")
+        except OSError as exc:
+            print(
+                "jsonfmt: cannot write '%s': %s" % (args.output, exc.strerror),
+                file=sys.stderr,
+            )
+            raise SystemExit(2) from None
     else:
         sys.stdout.write(pretty + "\n")
     return 0

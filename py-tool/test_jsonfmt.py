@@ -90,6 +90,13 @@ class CliTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("cannot read", proc.stderr)
 
+    def test_unwritable_output_exits_two(self):
+        proc = run_cli(["--output", "/nonexistent-dir/out.json"],
+                       input_text='{"a": 1}')
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("cannot write", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
     def test_output_flag_writes_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_path = os.path.join(tmp, "out.json")
@@ -130,7 +137,13 @@ class ValidationTests(unittest.TestCase):
     def test_preserves_huge_exponent(self):
         proc = run_cli(input_text="1e400")
         self.assertEqual(proc.returncode, 0)
-        self.assertEqual(proc.stdout, "1E+400\n")
+        self.assertEqual(proc.stdout, "1e400\n")
+
+    def test_preserves_extreme_exponent_verbatim(self):
+        token = "1e" + "9" * 30
+        proc = run_cli(input_text=token)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, token + "\n")
 
 
 if __name__ == "__main__":

@@ -10,9 +10,9 @@ to stdout (the default) or to a file.
 Validation is strict JSON: the non-standard constants `NaN`, `Infinity`,
 and `-Infinity` are rejected as invalid input, as are objects with
 duplicate member names (which would otherwise silently keep only the
-last value). Numeric values are kept exact (parsed with decimal
-arithmetic), so reformatting never changes a number —
-`9007199254740993.0` comes back out as `9007199254740993.0`.
+last value). Numbers are kept as their exact source tokens, so
+reformatting never changes a number — `9007199254740993.0` comes back
+out as `9007199254740993.0`, whatever its size or exponent.
 
 ## Usage
 
@@ -37,7 +37,7 @@ Run the command from the `py-tool` directory (or put `py-tool` on your
 | --- | --- |
 | 0 | The input was valid JSON and was formatted. |
 | 1 | The input was not valid JSON. |
-| 2 | The input file could not be read. |
+| 2 | A file error: the input could not be read or the output not written. |
 
 ## Examples
 
@@ -67,8 +67,8 @@ Write the formatted output to a file instead of stdout:
 $ echo '[1, 2]' | python3 -m jsonfmt --output pretty.json
 ```
 
-Invalid JSON exits with code 1 and an error on stderr; an unreadable input
-file exits with code 2.
+Invalid JSON exits with code 1 and an error on stderr; an unreadable
+input file or an unwritable output file exits with code 2.
 
 ## Tests
 
