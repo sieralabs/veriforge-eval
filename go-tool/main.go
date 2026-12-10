@@ -10,16 +10,19 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -207,36 +210,68 @@ func writeReport(w io.Writer, rep *report) error {
 // writeOutput writes the merged document to dest, or to stdout when dest is
 // "-". The document is staged in a temporary file next to dest and renamed
 // into place, so an interrupted write never truncates a previously good
-// output. New files are created with owner-only permissions.
+// output, and new files are created with owner-only permissions. Staging and
+// the rename are bound to the destination directory opened here, so a later
+// change to a symlinked parent cannot redirect the publication away from
+// the directory that the input-alias check validated.
 func writeOutput(dest string, data []byte, stdout io.Writer) error {
 	if dest == "-" {
 		_, err := stdout.Write(data)
 		return err
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(dest), filepath.Base(dest)+".tmp-*")
+	root, err := os.OpenRoot(filepath.Dir(dest))
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
+	defer root.Close()
+
+	tmpName, f, err := openTempFile(root, filepath.Base(dest))
+	if err != nil {
+		return err
+	}
+	published := false
 	defer func() {
-		tmp.Close()
-		os.Remove(tmpName)
+		if !published {
+			f.Close()
+			root.Remove(tmpName)
+		}
 	}()
 
-	if _, err := tmp.Write(data); err != nil {
+	if _, err := f.Write(data); err != nil {
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
+	if err := root.Chmod(tmpName, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, dest); err != nil {
+	if err := root.Rename(tmpName, filepath.Base(dest)); err != nil {
 		return err
 	}
+	published = true
 	return nil
+}
+
+// openTempFile creates a uniquely named temporary file inside root, derived
+// from the final output base name.
+func openTempFile(root *os.Root, base string) (string, *os.File, error) {
+	for attempt := 0; attempt < 5; attempt++ {
+		var rnd [4]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return "", nil, err
+		}
+		name := fmt.Sprintf("%s.tmp-%x", base, rnd)
+		f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			return name, f, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", nil, err
+		}
+	}
+	return "", nil, fmt.Errorf("could not create a temporary file next to %s", base)
 }
 
 // samePath reports whether two paths refer to the same location. Existing
@@ -334,5 +369,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func main() {
+	// A closed pipe on stdout or stderr should surface as a write error and
+	// a nonzero exit code, not kill the process with SIGPIPE.
+	signal.Ignore(syscall.SIGPIPE)
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
