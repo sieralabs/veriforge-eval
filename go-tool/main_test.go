@@ -817,6 +817,10 @@ func TestRemoveStagingSkipsSwappedEntry(t *testing.T) {
 	if _, err := f.Write([]byte(`{"staged": true}`)); err != nil {
 		t.Fatal(err)
 	}
+	staged, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
 	other, err := root.OpenFile("other", os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -828,7 +832,7 @@ func TestRemoveStagingSkipsSwappedEntry(t *testing.T) {
 	if err := root.Rename("other", tmpName); err != nil {
 		t.Fatal(err)
 	}
-	removeStaging(root, f, tmpName)
+	removeStaging(root, staged, tmpName)
 	if _, err := root.Lstat(tmpName); err != nil {
 		t.Error("abort cleanup removed a staging entry that was swapped in by someone else")
 	}
@@ -838,9 +842,52 @@ func TestRemoveStagingSkipsSwappedEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	removeStaging(root, f2, tmpName2)
+	staged2, err := f2.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2.Close()
+	removeStaging(root, staged2, tmpName2)
 	if _, err := root.Lstat(tmpName2); err == nil {
 		t.Error("stale staging entry left behind")
+	}
+}
+
+func TestInputThroughOutputSymlinkRefused(t *testing.T) {
+	// The input path resolves through the output symlink entry: replacing
+	// that entry would change what the input path reads on the next run.
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	if err := os.Mkdir(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inPath := filepath.Join(dataDir, "doc.json")
+	otherPath := filepath.Join(base, "other.json")
+	if err := os.WriteFile(inPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sym := filepath.Join(base, "sym")
+	if err := os.Symlink(dataDir, sym); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut strings.Builder
+	code := run([]string{"--left", filepath.Join(sym, "doc.json"), "--right", otherPath, "--output", sym}, &out, &errOut)
+	if code != exitUsage {
+		t.Errorf("exit code = %d, want %d (input resolves through the output symlink)", code, exitUsage)
+	}
+	if fi, err := os.Lstat(sym); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("output symlink entry was replaced despite the input-path traversal")
+	}
+	inData, err := os.ReadFile(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(inData)) != `{"a": 1}` {
+		t.Errorf("input document changed: %s", inData)
 	}
 }
 

@@ -253,29 +253,37 @@ func writeOutput(dest string, data []byte, inputs []string, stdout io.Writer) er
 	if err != nil {
 		return err
 	}
-	// The staging entry is removed only while it still names the staged
-	// file, so an entry swapped in by another participant is left alone.
-	// After a successful publish the descriptor is closed and the removal
-	// is skipped.
-	defer func() {
+	// Capture the staged file's identity while the descriptor is open:
+	// cleanup after a failed write or publish needs it even once the
+	// descriptor is closed.
+	staged, err := f.Stat()
+	if err != nil {
 		f.Close()
-		removeStaging(root, f, tmpName)
+		root.Remove(tmpName)
+		return err
+	}
+	published := false
+	defer func() {
+		if !published {
+			f.Close()
+			removeStaging(root, staged, tmpName)
+		}
 	}()
 
 	if _, err := f.Write(data); err != nil {
 		return err
 	}
-	return publishStaged(root, f, tmpName, base)
+	if err := publishStaged(root, f, tmpName, base); err != nil {
+		return err
+	}
+	published = true
+	return nil
 }
 
-// removeStaging removes the staging entry when it still names the staged
-// file. Once the descriptor is closed there is nothing left to compare and
-// the removal is skipped.
-func removeStaging(root *os.Root, f *os.File, tmpName string) {
-	staged, err := f.Stat()
-	if err != nil {
-		return
-	}
+// removeStaging removes the staging entry when it still names the file
+// identified by staged, so an entry swapped in by another participant is
+// left alone.
+func removeStaging(root *os.Root, staged os.FileInfo, tmpName string) {
 	named, err := root.Lstat(tmpName)
 	if err != nil {
 		return
@@ -386,14 +394,23 @@ const symlinkLimit = 40
 // symlink's lexical parent.
 func resolveDirPath(dir string) (string, error) {
 	budget := symlinkLimit
-	return resolveDir(dir, &budget)
+	return resolveDir(dir, &budget, nil)
+}
+
+// resolveDirRecording additionally records the absolute path of every
+// symlink entry it expands.
+func resolveDirRecording(dir string, expanded *[]string) (string, error) {
+	budget := symlinkLimit
+	return resolveDir(dir, &budget, expanded)
 }
 
 // resolveDir implements resolveDirPath. Symlink targets are resolved through
 // this same walk rather than the standard library walker, which reduces
 // parent references without enforcing the search permissions the kernel
-// would check. budget is the remaining number of symlink expansions.
-func resolveDir(dir string, budget *int) (string, error) {
+// would check. budget is the remaining number of symlink expansions; when
+// expanded is non-nil, every symlink entry expanded along the way is
+// appended to it.
+func resolveDir(dir string, budget *int, expanded *[]string) (string, error) {
 	parts := strings.Split(filepath.ToSlash(dir), "/")
 	var cur []string
 	if filepath.IsAbs(dir) {
@@ -439,6 +456,9 @@ func resolveDir(dir string, budget *int) (string, error) {
 				if *budget < 0 {
 					return "", fmt.Errorf("resolve %s: too many levels of symbolic links", full)
 				}
+				if expanded != nil {
+					*expanded = append(*expanded, full)
+				}
 				target, err := os.Readlink(full)
 				if err != nil {
 					return "", err
@@ -449,7 +469,7 @@ func resolveDir(dir string, budget *int) (string, error) {
 					parent := "/" + strings.Join(cur[:len(cur)-1], "/")
 					target = parent + "/" + target
 				}
-				resolved, err := resolveDir(target, budget)
+				resolved, err := resolveDir(target, budget, expanded)
 				if err != nil {
 					return "", err
 				}
@@ -524,6 +544,9 @@ func outputAliasesInput(dest string, inputs []string) bool {
 			if sameSymlinkEntry(dest, in) {
 				return true
 			}
+			if inputTraverses(dest, in) {
+				return true
+			}
 			continue
 		}
 		if destErr == nil {
@@ -549,6 +572,39 @@ func sameSymlinkEntry(dest, in string) bool {
 		return false
 	}
 	return samePath(destDir, inDir)
+}
+
+// inputTraverses reports whether the input path resolves through the symlink
+// entry named by dest. Replacing that entry would change what the input path
+// reads on the next run, so it is refused even though the input file itself
+// is left intact.
+func inputTraverses(dest, in string) bool {
+	destDir, destBase := splitPath(dest)
+	rdir, err := resolveDirPath(destDir)
+	if err != nil {
+		return false
+	}
+	entry := joinRoot(rdir, destBase)
+	inDir, _ := splitPath(in)
+	var expanded []string
+	if _, err := resolveDirRecording(inDir, &expanded); err != nil {
+		return false
+	}
+	for _, e := range expanded {
+		if e == entry {
+			return true
+		}
+	}
+	return false
+}
+
+// joinRoot joins a resolved directory with a base name without doubling the
+// root separator.
+func joinRoot(dir, base string) string {
+	if dir == "/" {
+		return "/" + base
+	}
+	return dir + "/" + base
 }
 
 // run parses args, performs the merge, and returns the process exit code.
