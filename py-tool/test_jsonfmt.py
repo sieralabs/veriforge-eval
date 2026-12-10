@@ -109,6 +109,40 @@ class CliTests(unittest.TestCase):
         self.assertEqual(proc.stdout, "")
         self.assertIn("cannot write", proc.stderr)
 
+    def test_excessive_nesting_is_rejected_cleanly(self):
+        proc = run_cli(input_text="[" * 5000 + "0" + "]" * 5000)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("nested too deeply", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_invalid_utf8_input_file_exits_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bad-utf8.json")
+            with open(path, "wb") as fh:
+                fh.write(b"\xff\xfe{}")
+            proc = run_cli([path])
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("not valid UTF-8", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_output_failure_cleans_up_temp_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = run_cli(
+                ["--output", os.path.join(tmp, "no-such-dir", "out.json")],
+                input_text='{"a": 1}',
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("cannot write", proc.stderr)
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_output_success_leaves_no_temp_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "out.json")
+            proc = run_cli(["--output", out_path], input_text='{"a": 1}')
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(
+                sorted(os.listdir(tmp)), ["out.json"])
+
     def test_output_flag_writes_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_path = os.path.join(tmp, "out.json")

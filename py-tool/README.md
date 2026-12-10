@@ -12,7 +12,12 @@ and `-Infinity` are rejected as invalid input, as are objects with
 duplicate member names (which would otherwise silently keep only the
 last value). Numbers are kept as their exact source tokens, so
 reformatting never changes a number — `9007199254740993.0` comes back
-out as `9007199254740993.0`, whatever its size or exponent.
+out as `9007199254740993.0`, whatever its size or exponent. Input must
+be valid UTF-8, and documents nested too deeply for the interpreter to
+process are rejected with a clean error instead of a traceback. When
+`--output` is given, the result is written to a temporary file and moved
+into place only after it is complete, so a write failure never leaves a
+truncated or partial document.
 
 ## Usage
 

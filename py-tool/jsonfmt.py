@@ -8,7 +8,9 @@ Numbers are kept as their exact source tokens and re-emitted verbatim,
 so reformatting a document never changes a numeric value, whatever its
 size or exponent. The non-standard constants ``NaN``, ``Infinity`` and
 ``-Infinity`` are rejected as invalid JSON, as are objects with
-duplicate member names.
+duplicate member names. Input must be valid UTF-8, and documents nested
+more deeply than the interpreter's recursion limit are rejected rather
+than crashing.
 
 Exit codes:
     0  the input was valid JSON and was formatted
@@ -21,7 +23,9 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 
 
 class _RawNumber:
@@ -74,9 +78,9 @@ def parse_args(argv=None):
 
 def read_input(path):
     """Return the raw text of the input file, or of stdin when path is None."""
-    if path is None:
-        return sys.stdin.read()
     try:
+        if path is None:
+            return sys.stdin.read()
         with open(path, "r", encoding="utf-8") as fh:
             return fh.read()
     except OSError as exc:
@@ -84,6 +88,13 @@ def read_input(path):
         # line breaks or control characters into the diagnostic.
         print(
             "jsonfmt: cannot read %r: %s" % (path, exc.strerror),
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+    except UnicodeDecodeError:
+        print(
+            "jsonfmt: cannot read %r: input is not valid UTF-8"
+            % (path if path is not None else "<stdin>"),
             file=sys.stderr,
         )
         raise SystemExit(2) from None
@@ -171,29 +182,60 @@ def format_json(data, indent=2, sort_keys=False):
     return _encode(data, indent, sort_keys, 0)
 
 
+def write_output(path, text):
+    """Write text to path, replacing the destination only on success.
+
+    The text goes to a temporary file in the destination directory, so a
+    write or close failure never leaves a truncated or partial document
+    at the destination.
+    """
+    if not path:
+        print(
+            "jsonfmt: cannot write %r: no such file or directory" % path,
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+    directory = os.path.dirname(os.path.abspath(path))
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            dir=directory, prefix=".jsonfmt-", suffix=".tmp"
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+    except OSError as exc:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        # repr() escapes the path so untrusted filenames cannot inject
+        # line breaks or control characters into the diagnostic.
+        print(
+            "jsonfmt: cannot write %r: %s" % (path, exc.strerror),
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+
+
 def main(argv=None):
     args = parse_args(argv)
     text = read_input(args.file)
     try:
         data = parse_json(text)
+        pretty = format_json(data, indent=args.indent, sort_keys=args.sort_keys)
     except ValueError as exc:
         print("jsonfmt: invalid JSON: %s" % exc, file=sys.stderr)
         raise SystemExit(1) from None
-    pretty = format_json(data, indent=args.indent, sort_keys=args.sort_keys)
-    # Compare against None so an explicitly empty --output value is
-    # rejected by the write path instead of falling back to stdout.
+    except RecursionError:
+        print(
+            "jsonfmt: invalid JSON: nested too deeply to process",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
     if args.output is not None:
-        try:
-            with open(args.output, "w", encoding="utf-8") as fh:
-                fh.write(pretty + "\n")
-        except OSError as exc:
-            # repr() escapes the path so untrusted filenames cannot inject
-            # line breaks or control characters into the diagnostic.
-            print(
-                "jsonfmt: cannot write %r: %s" % (args.output, exc.strerror),
-                file=sys.stderr,
-            )
-            raise SystemExit(2) from None
+        write_output(args.output, pretty + "\n")
     else:
         sys.stdout.write(pretty + "\n")
     return 0
