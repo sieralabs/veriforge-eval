@@ -42,6 +42,13 @@ jobs:
           python3 -m compileall py-tool
           python3 -m unittest discover -s py-tool -v
 
+      - name: Python compile/test (py-csvhtml)
+        if: hashFiles('py-csvhtml/**/*.py') != ''
+        run: |
+          python3 -m compileall py-csvhtml
+          python3 -m pip install --quiet pytest
+          python3 -m pytest py-csvhtml -v
+
       - name: TypeScript typecheck/test
         if: hashFiles('ts-tool/package.json') != ''
         run: |

@@ -9,6 +9,7 @@ blind spots.
 
 - `go-tool/` — Go tool (JSON log analyzer CLI)
 - `py-tool/` — Python tool (CSV-to-JSON converter with validation)
+- `py-csvhtml/` — Python tool (CSV-to-HTML table converter CLI)
 - `ts-tool/` — TypeScript tool (Markdown-to-HTML converter)
 
 ## CI
