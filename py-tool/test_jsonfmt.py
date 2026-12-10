@@ -123,6 +123,12 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("jsonfmt: invalid JSON:", proc.stderr)
 
+    def test_duplicate_key_diagnostic_escapes_control_characters(self):
+        proc = run_cli(input_text='{"a\\n": 1, "a\\u000a": 2}')
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("duplicate object member 'a\\n'", proc.stderr)
+        self.assertNotIn("duplicate object member 'a\n'", proc.stderr)
+
     def test_cli_rejects_nan_with_exit_one(self):
         proc = run_cli(input_text='{"a": NaN}')
         self.assertEqual(proc.returncode, 1)

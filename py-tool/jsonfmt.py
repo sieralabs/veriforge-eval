@@ -100,7 +100,9 @@ def _object_pairs(pairs):
     obj = {}
     for key, value in pairs:
         if key in obj:
-            raise ValueError("duplicate object member '%s'" % key)
+            # repr() escapes the key so untrusted content cannot inject
+            # line breaks or control characters into the diagnostic.
+            raise ValueError("duplicate object member %r" % key)
         obj[key] = value
     return obj
 
