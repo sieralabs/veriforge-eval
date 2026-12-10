@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { isatty } from "node:tty";
 import { buildUrl, CASE_NAMES, CaseName, convertCase } from "./case";
 
 export interface RunOptions {
@@ -13,7 +14,10 @@ export interface RunResult {
 }
 
 function readStdin(): string | undefined {
-  if (process.stdin.isTTY) {
+  // Check the file descriptor directly; touching process.stdin would
+  // initialize the stream handle and can make a synchronous read of a
+  // still-open pipe fail with EAGAIN.
+  if (isatty(0)) {
     return undefined;
   }
   return fs.readFileSync(0, "utf8");
@@ -68,9 +72,8 @@ export function run(argv: string[], options: RunOptions = {}): RunResult {
     );
   }
 
-  const input =
-    positional.length > 0 ? positional.join(" ") : readInput();
-  if (input === undefined) {
+  const input = positional.length > 0 ? positional.join(" ") : readInput();
+  if (input === undefined || input.trim() === "") {
     return fail(
       "error: no input given; pass text as an argument or pipe it via stdin"
     );
@@ -78,6 +81,9 @@ export function run(argv: string[], options: RunOptions = {}): RunResult {
 
   const text = input.trim();
   const slug = convertCase(text, caseName ?? "kebab");
+  if (slug === "") {
+    return fail("error: input contains no convertible words");
+  }
   const output = urlBase !== undefined ? buildUrl(urlBase, slug) : slug;
   return { code: 0, stdout: output + "\n", stderr: "" };
 }

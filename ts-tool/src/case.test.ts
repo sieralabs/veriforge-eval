@@ -32,6 +32,11 @@ describe("splitWords", () => {
       "notes",
     ]);
   });
+
+  it("returns an empty array when there are no words", () => {
+    assert.deepEqual(splitWords(""), []);
+    assert.deepEqual(splitWords("!!!"), []);
+  });
 });
 
 describe("convertCase", () => {
@@ -59,6 +64,21 @@ describe("convertCase", () => {
     assert.equal(convertCase("hello world", "pascal"), "HelloWorld");
     assert.equal(convertCase("HTTP server", "pascal"), "HttpServer");
     assert.equal(convertCase("release v2 notes", "pascal"), "ReleaseV2Notes");
+  });
+
+  it("normalizes punctuation separators to the case separator", () => {
+    assert.equal(convertCase("hello-world", "snake"), "hello_world");
+    assert.equal(convertCase("hello-world", "camel"), "helloWorld");
+    assert.equal(convertCase("foo--bar__baz", "kebab"), "foo-bar-baz");
+  });
+
+  it("drops leading and trailing punctuation", () => {
+    assert.equal(convertCase("!Hello, World!", "kebab"), "hello-world");
+    assert.equal(convertCase("  Hello  World  ", "kebab"), "hello-world");
+  });
+
+  it("returns an empty string when there are no words", () => {
+    assert.equal(convertCase("!!!", "kebab"), "");
   });
 
   it("throws for an unknown case", () => {
@@ -113,6 +133,22 @@ describe("run (CLI)", () => {
     assert.equal(result.code, 1);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /no input given/);
+  });
+
+  it("rejects empty and whitespace-only input with the missing-input error", () => {
+    const empty = run([""]);
+    assert.equal(empty.code, 1);
+    assert.match(empty.stderr, /no input given/);
+    const blank = run(["   "]);
+    assert.equal(blank.code, 1);
+    assert.match(blank.stderr, /no input given/);
+  });
+
+  it("rejects input without convertible words with a stderr message", () => {
+    const result = run(["!!!"]);
+    assert.equal(result.code, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /no convertible words/);
   });
 
   it("reads the text from stdin when no positional text is given", () => {
