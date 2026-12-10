@@ -133,8 +133,8 @@ export function resolveDestination(raw: string): string {
   if (st !== undefined && st.isSymbolicLink()) {
     throw new UsageError(`--output "${dest}" is a symlink; refusing to write through it`);
   }
-  if (st !== undefined && st.isDirectory()) {
-    throw new UsageError(`--output "${dest}" is a directory`);
+  if (st !== undefined && !st.isFile()) {
+    throw new UsageError(`--output "${dest}" is not a regular file`);
   }
   return dest;
 }

@@ -35,9 +35,10 @@ fetchfile <url> --output <path> [--timeout <ms>] [--max-bytes <n>]
 ```
 
 - `--output <path>` — file path to write the downloaded bytes to. The path is
-  canonicalized to an absolute path; it must not be a directory or a symlink
-  (symlink destinations are refused, so validation, permission selection, and
-  publication all operate on the same regular file). File output is
+  canonicalized to an absolute path; an existing destination must be a
+  regular file — directories, symlinks, FIFOs, and other non-regular
+  entries are refused, so validation, permission selection, and publication
+  all operate on the same regular file. File output is
   staged in a private sibling directory and renamed into place only after the
   download succeeds, so a failed download never truncates an existing
   destination. At commit time — after all bytes have been written and

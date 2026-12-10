@@ -468,6 +468,27 @@ test("permission tightening during a download is not undone by publication", asy
   );
 });
 
+test("refuses to replace a non-regular destination such as a FIFO", async () => {
+  if (process.platform === "win32") return;
+  const body = "payload";
+  await withServer(
+    (_req, res) => {
+      res.writeHead(200);
+      res.end(body);
+    },
+    async (base) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fetchfile-fifo-"));
+      const fifo = path.join(dir, "pipe");
+      const { execSync } = await import("node:child_process");
+      execSync(`mkfifo ${JSON.stringify(fifo)}`);
+      const r = await runCli([`${base}/file`, "--output", fifo]);
+      assert.equal(r.code, 2);
+      assert.ok(r.stderr.includes("not a regular file"), r.stderr);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  );
+});
+
 test("exits 2 on usage errors", async () => {
   const noArgs = await runCli([]);
   assert.equal(noArgs.code, 2);
