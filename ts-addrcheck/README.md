@@ -64,7 +64,10 @@ credential. A trailing slash on a bare origin is dropped
 (`https://example.com/` -> `https://example.com`). If Unicode lowercasing
 would push an address past the validator's length limits (for example a
 local part of many `İ` characters, each lowercased to two code points),
-the normalized form is omitted and only the verdict is printed.
+or would map a URL to a different parsed host (for example a Greek
+capital sigma at the end of a host, which raw lowercasing turns into
+final sigma), the normalized form is omitted and only the verdict is
+printed.
 
 ## Exit codes
 

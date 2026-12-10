@@ -103,32 +103,65 @@ export function normalizeEmail(addr: string): string {
 // query, and fragment, which can identify a different resource or a
 // different credential. Drop the trailing slash on bare origins, e.g.
 // https://example.com/ -> https://example.com.
-function lowercaseHost(authority: string): string {
+
+// WHATWG special schemes also treat a backslash as an authority
+// terminator; non-special schemes (ftps) do not.
+function isSpecialScheme(scheme: string): boolean {
+  return scheme === "http" || scheme === "https" || scheme === "ftp";
+}
+
+function rewriteAuthority(s: string, prefix: string, start: number, special: boolean): string {
+  const rel = s.slice(start).search(special ? /[\/\\?#]/ : /[\/?#]/);
+  const end = rel === -1 ? s.length : start + rel;
+  const authority = s.slice(start, end);
+  const tail = s.slice(end);
   // Userinfo (user:password@) is case-sensitive: only the host and
   // port that follow it are folded.
   const at = authority.lastIndexOf("@");
-  if (at === -1) return authority.toLowerCase();
-  return authority.slice(0, at + 1) + authority.slice(at + 1).toLowerCase();
+  const head = at === -1 ? "" : authority.slice(0, at + 1);
+  const host = at === -1 ? authority : authority.slice(at + 1);
+  return prefix + head + host.toLowerCase() + (tail === "/" ? "" : tail);
 }
 
 export function normalizeUrl(addr: string): string {
   const s = stripControl(addr).trim();
   if (s.startsWith("//")) {
-    // WHATWG URL parsing treats a backslash as a path separator for
-    // special schemes, so it ends the authority here too.
-    const end = s.slice(2).search(/[\/\\?#]/);
-    const authorityEnd = end === -1 ? s.length : end + 2;
-    const head = "//" + lowercaseHost(s.slice(2, authorityEnd));
-    const tail = s.slice(authorityEnd);
-    return head + (tail === "/" ? "" : tail);
+    return rewriteAuthority(s, "//", 2, true);
   }
-  const m = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\/\\?#]*)([\/\\?#]?.*)$/s.exec(s);
-  if (m) {
-    return m[1].toLowerCase() + lowercaseHost(m[2]) + (m[3] === "/" ? "" : m[3]);
+  const m = /^([A-Za-z][A-Za-z0-9+.-]*:)(\/\/)?/s.exec(s);
+  if (!m) return s;
+  if (!m[2]) {
+    // Opaque URI (mailto:...): only the scheme folds.
+    return m[1].toLowerCase() + s.slice(m[0].length);
   }
-  const om = /^([A-Za-z][A-Za-z0-9+.-]*:)(.*)$/s.exec(s);
-  if (om) return om[1].toLowerCase() + om[2];
-  return s;
+  const scheme = m[1].slice(0, -1).toLowerCase();
+  return rewriteAuthority(s, m[1].toLowerCase() + "//", m[0].length, isSpecialScheme(scheme));
+}
+
+function parseUrlLike(addr: string): URL | null {
+  try {
+    return addr.startsWith("//") ? new URL(addr, "http://addrcheck.invalid") : new URL(addr);
+  } catch {
+    return null;
+  }
+}
+
+// True when the normalized form still points at the same destination:
+// same scheme, credentials, and host. The host comparison is
+// case-insensitive (RFC 3986 6.2.2.1) but still catches divergent IDNA
+// mappings, e.g. a Greek capital sigma at the end of a label that raw
+// Unicode lowercasing would turn into final sigma.
+function sameDestination(original: string, normalized: string): boolean {
+  const a = parseUrlLike(original);
+  if (!a) return true;
+  const b = parseUrlLike(normalized);
+  if (!b) return false;
+  return (
+    a.protocol === b.protocol &&
+    a.username === b.username &&
+    a.password === b.password &&
+    a.host.toLowerCase() === b.host.toLowerCase()
+  );
 }
 
 export function checkAddress(
@@ -152,8 +185,13 @@ export function checkAddress(
   }
   const normalized = kind === "url" ? normalizeUrl(trimmed) : normalizeEmail(trimmed);
   // Unicode lowercasing can expand an address past the length limits
-  // (e.g. İ becomes "i" + U+0307, doubling the local-part length), so
-  // never print a normalized form the validator itself would reject.
-  const stillValid = kind === "url" ? isUrl(normalized) : isEmail(normalized);
+  // (e.g. İ becomes "i" + U+0307, doubling the local-part length) or,
+  // for URLs, map a host to a different IDNA destination (e.g. final
+  // sigma). Never print a normalized form that the validator itself
+  // would reject or that points somewhere else.
+  const stillValid =
+    kind === "url"
+      ? isUrl(normalized) && sameDestination(trimmed, normalized)
+      : isEmail(normalized);
   return { verdict, normalized: stillValid ? normalized : null };
 }

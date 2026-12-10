@@ -163,3 +163,27 @@ test("url normalization preserves userinfo case, folds only the host", () => {
   );
   assert.equal(normalizeUrl("//User@Example.COM/X"), "//User@example.com/X");
 });
+
+test("non-special schemes do not treat a backslash as an authority end", () => {
+  // For ftps (not a WHATWG special scheme) the backslash is part of
+  // the userinfo, so credentials keep their case.
+  assert.equal(isUrl("ftps://User\\Name@Example.com/x"), true);
+  assert.equal(
+    normalizeUrl("ftps://User\\Name@Example.com/x"),
+    "ftps://User\\Name@example.com/x"
+  );
+});
+
+test("normalized urls that would map to a different host are omitted", () => {
+  // Raw Unicode lowercasing turns a capital sigma at the end of the
+  // host into final sigma, which the IDNA parser maps to a different
+  // host: the normalized form is omitted.
+  const r = checkAddress("http://ΟΔΟΣ", "auto", true);
+  assert.equal(r.verdict, "valid url");
+  assert.equal(r.normalized, null);
+  // When the sigma is followed by another label, lowercasing agrees
+  // with the parser and the normalized form is kept.
+  const ok = checkAddress("https://ΟΔΟΣ.com/Case", "auto", true);
+  assert.equal(ok.verdict, "valid url");
+  assert.equal(ok.normalized, "https://οδοσ.com/Case");
+});
