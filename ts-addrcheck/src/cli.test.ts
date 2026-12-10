@@ -82,6 +82,17 @@ test("crlf input lines do not leave a carriage return in the output", () => {
   );
 });
 
+test("an oversized record fails with a controlled error, not exhaustion", () => {
+  const r = runCli([], "x".repeat(70000));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /exceeds the 65536-byte limit/);
+  // A large batch of normal records still streams through fine.
+  const big = "user@example.com\n".repeat(20000);
+  const ok = runCli([], big);
+  assert.equal(ok.status, 0);
+  assert.equal(ok.stdout.split("\n").length, 20001);
+});
+
 test("--normalize prints the normalized form alongside the verdict", () => {
   const r = runCli(["--normalize"], "User.Name@Example.COM");
   assert.equal(r.status, 0);

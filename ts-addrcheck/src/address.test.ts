@@ -50,8 +50,15 @@ test("email length limits are measured in UTF-8 octets", () => {
   // the 64-octet local-part limit of RFC 5321.
   assert.equal(isEmail("é".repeat(33) + "@example.com"), false);
   assert.equal(isEmail("é".repeat(32) + "@example.com"), true);
-  // Domain labels are limited to 63 octets.
-  assert.equal(isEmail("user@" + "é".repeat(32) + ".com"), false);
+});
+
+test("domain labels are limited in their IDNA ASCII form", () => {
+  // 32 "é" characters encode to a 37-ASCII-character A-label, well
+  // under the 63-octet DNS limit, so the Unicode label is valid
+  // even though its raw UTF-8 form is 64 octets.
+  assert.equal(isEmail("user@" + "é".repeat(32) + ".com"), true);
+  assert.equal(isEmail("user@" + "a".repeat(64) + ".com"), false);
+  assert.equal(isEmail("user@" + "a".repeat(63) + ".com"), true);
 });
 
 test("punycode domains validate like their decoded forms", () => {

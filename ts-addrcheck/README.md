@@ -41,8 +41,10 @@ WHATWG URL parser, so internationalized hosts (`https://münchen.de/`),
 IPv6 hosts (`https://[::1]/`), and ports are handled correctly. Email
 validation accepts Unicode letters in local parts and domains
 (`café@example.com`). Length limits (RFC 5321) are measured in UTF-8
-octets, and punycode domains (`user@xn--e1afmkfd.xn--p1ai`) validate
-like their decoded forms.
+octets for the address and local part; domain labels are validated in
+their IDNA ASCII form, because the DNS limits apply to the encoded
+A-labels (RFC 5890). Punycode domains (`user@xn--e1afmkfd.xn--p1ai`)
+validate like their decoded forms.
 
 ## Flags
 
@@ -78,8 +80,13 @@ printed.
 ## Exit codes
 
 - `0` — every line was processed (even if some lines were invalid)
-- `1` — the input could not be read
+- `1` — the input could not be read (including a single record larger
+  than 64 KiB, which is rejected with a controlled error instead of
+  being buffered)
 - `2` — usage error (unknown flag, bad `--format` value, no input on a terminal)
+
+Input streams through a fixed-size buffer, so memory use does not grow
+with the batch size.
 
 ## Examples
 

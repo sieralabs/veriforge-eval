@@ -1,5 +1,43 @@
-import { readFileSync } from "fs";
+import { closeSync, openSync, readSync } from "fs";
+import { StringDecoder } from "node:string_decoder";
 import { Format, checkAddress } from "./address";
+
+// A single record larger than this is rejected instead of being
+// buffered; addresses are at most 254 bytes, so this is generous.
+export const MAX_RECORD_BYTES = 64 * 1024;
+
+export class RecordLimitError extends Error {}
+
+// Stream records (one per line, LF or CRLF terminated) through a
+// fixed-size buffer. A record without a terminator longer than
+// MAX_RECORD_BYTES fails with a controlled error rather than
+// exhausting memory.
+function* readRecords(fd: number): Generator<string> {
+  const chunk = Buffer.alloc(64 * 1024);
+  const decoder = new StringDecoder("utf8");
+  let pending = "";
+  for (;;) {
+    const n = readSync(fd, chunk, 0, chunk.length, null);
+    if (n === 0) break;
+    pending += decoder.write(chunk.subarray(0, n));
+    let nl = pending.indexOf("\n");
+    while (nl !== -1) {
+      const line = pending.slice(0, nl);
+      pending = pending.slice(nl + 1);
+      yield line.endsWith("\r") ? line.slice(0, -1) : line;
+      nl = pending.indexOf("\n");
+    }
+    if (pending.length > MAX_RECORD_BYTES) {
+      throw new RecordLimitError(
+        `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
+      );
+    }
+  }
+  const tail = pending + decoder.end();
+  if (tail !== "") {
+    yield tail.endsWith("\r") ? tail.slice(0, -1) : tail;
+  }
+}
 
 export interface Options {
   input: string | null;
@@ -101,24 +139,35 @@ export function run(argv: string[]): number {
     usage(process.stderr);
     return 2;
   }
-  let raw: string;
-  try {
-    raw = opts.input ? readFileSync(opts.input, "utf8") : readFileSync(0, "utf8");
-  } catch (e) {
-    process.stderr.write(`addrcheck: cannot read input: ${(e as Error).message}\n`);
-    return 1;
+  let fd = 0;
+  let opened = false;
+  if (opts.input) {
+    try {
+      fd = openSync(opts.input, "r");
+      opened = true;
+    } catch (e) {
+      process.stderr.write(`addrcheck: cannot read input: ${(e as Error).message}\n`);
+      return 1;
+    }
   }
-  // One verdict per input line. Split on LF or CRLF so Windows-style
-  // terminators do not leave a stray carriage return in the record,
-  // and drop only the element after the final terminator so blank
-  // records at the boundaries are preserved.
-  const lines = raw.split(/\r?\n/);
-  if (lines[lines.length - 1] === "") lines.pop();
-  for (const line of lines) {
-    const r = checkAddress(line, opts.format, opts.normalize);
-    process.stdout.write(`${line} -> ${r.verdict}`);
-    if (r.normalized !== null) process.stdout.write(` | normalized: ${r.normalized}`);
-    process.stdout.write("\n");
+  try {
+    // One verdict per input line. Records stream through a fixed-size
+    // buffer, so the batch size does not affect memory use.
+    for (const line of readRecords(fd)) {
+      const r = checkAddress(line, opts.format, opts.normalize);
+      process.stdout.write(`${line} -> ${r.verdict}`);
+      if (r.normalized !== null) process.stdout.write(` | normalized: ${r.normalized}`);
+      process.stdout.write("\n");
+    }
+  } catch (e) {
+    if (e instanceof RecordLimitError) {
+      process.stderr.write(`addrcheck: ${e.message}\n`);
+    } else {
+      process.stderr.write(`addrcheck: cannot read input: ${(e as Error).message}\n`);
+    }
+    return 1;
+  } finally {
+    if (opened) closeSync(fd);
   }
   return 0;
 }

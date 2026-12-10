@@ -1,5 +1,7 @@
 // Validation and normalization for email addresses and URLs.
 
+import { domainToASCII } from "node:url";
+
 export type Format = "email" | "url" | "auto";
 export type Verdict = "valid email" | "valid url" | "invalid" | "invalid (empty)";
 
@@ -41,21 +43,22 @@ function isDotAtom(s: string): boolean {
 
 // An ASCII punycode label, e.g. xn--p1ai, the encoded form of the
 // internationalized TLD .рф.
-const PUNYCODE_LABEL_RE = /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+const PUNYCODE_LABEL_RE = /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
-// A domain: two or more dot-separated labels, each starting and ending
-// with a letter or digit, with a final label of at least two Unicode
-// letters or a punycode label (the ASCII form of an internationalized
-// TLD must validate just like its decoded form).
+// A domain: two or more dot-separated labels. The string is validated
+// and measured in its IDNA ASCII form, because the DNS length limits
+// apply to the encoded A-labels, not to the Unicode form (RFC 5890).
 function isDomain(s: string): boolean {
-  if (s === "" || octets(s) > 253) return false;
-  const labels = s.split(".");
+  const ascii = domainToASCII(s);
+  if (ascii === null || ascii === "") return false;
+  if (ascii.length > 253) return false;
+  const labels = ascii.split(".");
   if (labels.length < 2) return false;
   return labels.every((label, i) => {
-    if (label === "" || octets(label) > 63) return false;
-    if (!/^[\p{L}\p{N}]([\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u.test(label)) return false;
+    if (label === "" || label.length > 63) return false;
+    if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) return false;
     if (i === labels.length - 1) {
-      if (!/^\p{L}[\p{L}\p{M}]+$/u.test(label) && !PUNYCODE_LABEL_RE.test(label)) return false;
+      if (!/^[a-z]{2,}$/.test(label) && !PUNYCODE_LABEL_RE.test(label)) return false;
     }
     return true;
   });
