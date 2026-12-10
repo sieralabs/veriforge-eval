@@ -57,10 +57,14 @@ User.Name@Example.COM -> valid email | normalized: user.name@example.com
 HTTPS://Example.COM/Case?Key=AbC#Section -> valid url | normalized: https://example.com/Case?Key=AbC#Section
 ```
 
-Email addresses are lowercased. For URLs, only the scheme and authority
-are lowercased; the case of the path, query, and fragment is preserved
-because it can identify a different resource. A trailing slash on a bare
-origin is dropped (`https://example.com/` -> `https://example.com`).
+Email addresses are lowercased. For URLs, only the scheme and host are
+lowercased; the case of the userinfo (`user:password@`), path, query, and
+fragment is preserved because it can identify a different resource or
+credential. A trailing slash on a bare origin is dropped
+(`https://example.com/` -> `https://example.com`). If Unicode lowercasing
+would push an address past the validator's length limits (for example a
+local part of many `İ` characters, each lowercased to two code points),
+the normalized form is omitted and only the verdict is printed.
 
 ## Exit codes
 

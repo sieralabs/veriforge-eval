@@ -99,10 +99,18 @@ export function normalizeEmail(addr: string): string {
   return stripControl(addr).trim().toLowerCase();
 }
 
-// Lowercase the scheme and authority; keep the case of the path, query,
-// and fragment, which can identify a different resource. Drop the
-// trailing slash on bare origins, e.g. https://example.com/ ->
-// https://example.com.
+// Lowercase the scheme and host; keep the case of the userinfo, path,
+// query, and fragment, which can identify a different resource or a
+// different credential. Drop the trailing slash on bare origins, e.g.
+// https://example.com/ -> https://example.com.
+function lowercaseHost(authority: string): string {
+  // Userinfo (user:password@) is case-sensitive: only the host and
+  // port that follow it are folded.
+  const at = authority.lastIndexOf("@");
+  if (at === -1) return authority.toLowerCase();
+  return authority.slice(0, at + 1) + authority.slice(at + 1).toLowerCase();
+}
+
 export function normalizeUrl(addr: string): string {
   const s = stripControl(addr).trim();
   if (s.startsWith("//")) {
@@ -110,13 +118,13 @@ export function normalizeUrl(addr: string): string {
     // special schemes, so it ends the authority here too.
     const end = s.slice(2).search(/[\/\\?#]/);
     const authorityEnd = end === -1 ? s.length : end + 2;
-    const head = s.slice(0, authorityEnd).toLowerCase();
+    const head = "//" + lowercaseHost(s.slice(2, authorityEnd));
     const tail = s.slice(authorityEnd);
     return head + (tail === "/" ? "" : tail);
   }
   const m = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\/\\?#]*)([\/\\?#]?.*)$/s.exec(s);
   if (m) {
-    return m[1].toLowerCase() + m[2].toLowerCase() + (m[3] === "/" ? "" : m[3]);
+    return m[1].toLowerCase() + lowercaseHost(m[2]) + (m[3] === "/" ? "" : m[3]);
   }
   const om = /^([A-Za-z][A-Za-z0-9+.-]*:)(.*)$/s.exec(s);
   if (om) return om[1].toLowerCase() + om[2];
@@ -139,12 +147,13 @@ export function checkAddress(
       ? "valid email"
       : "valid url"
     : "invalid";
-  return {
-    verdict,
-    normalized: normalize
-      ? kind === "url"
-        ? normalizeUrl(trimmed)
-        : normalizeEmail(trimmed)
-      : null,
-  };
+  if (!normalize) {
+    return { verdict, normalized: null };
+  }
+  const normalized = kind === "url" ? normalizeUrl(trimmed) : normalizeEmail(trimmed);
+  // Unicode lowercasing can expand an address past the length limits
+  // (e.g. İ becomes "i" + U+0307, doubling the local-part length), so
+  // never print a normalized form the validator itself would reject.
+  const stillValid = kind === "url" ? isUrl(normalized) : isEmail(normalized);
+  return { verdict, normalized: stillValid ? normalized : null };
 }

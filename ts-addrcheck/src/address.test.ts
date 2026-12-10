@@ -127,6 +127,16 @@ test("normalized addresses stay valid: unicode lowercasing round-trips", () => {
   assert.equal(normalizeEmail("İ@BÜYÜK.example"), "i̇@büyük.example");
 });
 
+test("normalized forms that would exceed the length limits are omitted", () => {
+  // 34 İ characters fit the 64-character local part, but their
+  // lowercased form has 68 characters and is no longer a valid email.
+  const addr = "İ".repeat(34) + "@example.com";
+  assert.equal(isEmail(addr), true);
+  const r = checkAddress(addr, "auto", true);
+  assert.equal(r.verdict, "valid email");
+  assert.equal(r.normalized, null);
+});
+
 test("url normalization keeps path, query, and fragment case", () => {
   assert.equal(normalizeUrl("HTTPS://Example.COM/"), "https://example.com");
   assert.equal(
@@ -143,4 +153,13 @@ test("url normalization treats a backslash as a path separator", () => {
   assert.equal(isUrl("https://Example.com\\Case"), true);
   assert.equal(normalizeUrl("https://Example.com\\Case"), "https://example.com\\Case");
   assert.equal(normalizeUrl("https://Example.com\\Case?Q=1"), "https://example.com\\Case?Q=1");
+});
+
+test("url normalization preserves userinfo case, folds only the host", () => {
+  assert.equal(isUrl("https://User:Pass@Example.COM/Case"), true);
+  assert.equal(
+    normalizeUrl("https://User:Pass@Example.COM/Case"),
+    "https://User:Pass@example.com/Case"
+  );
+  assert.equal(normalizeUrl("//User@Example.COM/X"), "//User@example.com/X");
 });
