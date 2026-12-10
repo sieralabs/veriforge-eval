@@ -15,12 +15,14 @@ import (
 	"unicode"
 )
 
-// counts holds the measurements reported for one input.
+// counts holds the measurements reported for one input. The fields are
+// int64 so streamed input larger than 2 GiB cannot overflow the counters
+// on 32-bit builds.
 type counts struct {
-	lines int
-	words int
-	bytes int
-	chars int
+	lines int64
+	words int64
+	bytes int64
+	chars int64
 }
 
 // count measures r incrementally, so memory use stays constant for any
@@ -39,7 +41,7 @@ func count(r io.Reader) (counts, error) {
 			}
 			return c, err
 		}
-		c.bytes += size
+		c.bytes += int64(size)
 		c.chars++
 		if ru == '\n' {
 			c.lines++
@@ -115,16 +117,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	var out []string
 	if lines {
-		out = append(out, strconv.Itoa(c.lines))
+		out = append(out, strconv.FormatInt(c.lines, 10))
 	}
 	if words {
-		out = append(out, strconv.Itoa(c.words))
+		out = append(out, strconv.FormatInt(c.words, 10))
 	}
 	if bytes {
-		out = append(out, strconv.Itoa(c.bytes))
+		out = append(out, strconv.FormatInt(c.bytes, 10))
 	}
 	if chars {
-		out = append(out, strconv.Itoa(c.chars))
+		out = append(out, strconv.FormatInt(c.chars, 10))
 	}
 	if fs.NArg() == 1 {
 		out = append(out, fs.Arg(0))

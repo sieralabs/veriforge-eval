@@ -18,7 +18,7 @@ func TestCountLines(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
-		want  int
+		want  int64
 	}{
 		{"empty", "", 0},
 		{"single line", "hello\n", 1},
@@ -39,7 +39,7 @@ func TestCountWords(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
-		want  int
+		want  int64
 	}{
 		{"empty", "", 0},
 		{"only whitespace", "\n\n", 0},
@@ -63,7 +63,7 @@ func TestCountBytes(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
-		want  int
+		want  int64
 	}{
 		{"empty", "", 0},
 		{"ascii", "hello", 5},
@@ -83,7 +83,7 @@ func TestCountCharsASCII(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
-		want  int
+		want  int64
 	}{
 		{"empty", "", 0},
 		{"word", "hello", 5},
