@@ -125,6 +125,27 @@ class CliTests(unittest.TestCase):
         self.assertIn("not valid UTF-8", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
 
+    def test_invalid_utf8_stdin_exits_two(self):
+        proc = subprocess.run(
+            [sys.executable, "-m", "jsonfmt"],
+            cwd=PY_TOOL_DIR,
+            input=b'"\xff"',
+            capture_output=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(b"not valid UTF-8", proc.stderr)
+        self.assertNotIn(b"Traceback", proc.stderr)
+
+    def test_output_preserves_existing_destination_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "out.json")
+            with open(out_path, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            os.chmod(out_path, 0o644)
+            proc = run_cli(["--output", out_path], input_text='{"a": 1}')
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(os.stat(out_path).st_mode & 0o777, 0o644)
+
     def test_output_failure_cleans_up_temp_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = run_cli(

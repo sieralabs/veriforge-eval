@@ -80,7 +80,9 @@ def read_input(path):
     """Return the raw text of the input file, or of stdin when path is None."""
     try:
         if path is None:
-            return sys.stdin.read()
+            # Decode stdin explicitly as strict UTF-8; the text stream
+            # would pass invalid bytes through as surrogates.
+            return sys.stdin.buffer.read().decode("utf-8")
         with open(path, "r", encoding="utf-8") as fh:
             return fh.read()
     except OSError as exc:
@@ -203,6 +205,14 @@ def write_output(path, text):
         )
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
+        # Preserve the permissions of an existing destination; a new
+        # destination keeps the temporary file's private mode.
+        try:
+            existing_mode = os.stat(path).st_mode & 0o7777
+        except OSError:
+            existing_mode = None
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
         os.replace(tmp_path, path)
     except OSError as exc:
         if tmp_path is not None:
