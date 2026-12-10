@@ -79,7 +79,8 @@ $ jsonmerge --left left.json --right right.json --output -
 
 ## Development
 
-Standard library only; no external dependencies. From the repository root:
+Standard library only; no external dependencies. Runs on Unix-like
+systems. From the repository root:
 
 ```
 cd go-tool

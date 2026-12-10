@@ -379,6 +379,15 @@ func resolveDirPath(dir string) (string, error) {
 				if len(cur) == 1 && cur[0] == "" {
 					cur = nil
 				}
+				if fi, err = os.Lstat(target); err != nil {
+					return "", err
+				}
+			}
+			// Every component of a directory path must be a directory, so
+			// that a parent reference after a non-directory component fails
+			// the same way the filesystem would reject it.
+			if !fi.IsDir() {
+				return "", fmt.Errorf("resolve %s: not a directory", full)
 			}
 		}
 	}

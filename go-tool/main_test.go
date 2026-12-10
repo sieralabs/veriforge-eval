@@ -534,6 +534,33 @@ func TestResolveDirPathUsesPhysicalWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestParentRefThroughFileComponentRejected(t *testing.T) {
+	// A regular file in the path before ".." must fail like the filesystem
+	// does, not publish past the file.
+	base := t.TempDir()
+	blocker := filepath.Join(base, "blocker")
+	leftPath := filepath.Join(base, "left.json")
+	rightPath := filepath.Join(base, "right.json")
+	for p, content := range map[string]string{
+		blocker:   `{"block": true}`,
+		leftPath:  `{"a": 1}`,
+		rightPath: `{"b": 2}`,
+	} {
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var out, errOut strings.Builder
+	code := run([]string{"--left", leftPath, "--right", rightPath, "--output", blocker + "/../out.json"}, &out, &errOut)
+	if code != exitError {
+		t.Errorf("exit code = %d, want %d (parent reference through a file)", code, exitError)
+	}
+	if _, err := os.Lstat(filepath.Join(base, "out.json")); err == nil {
+		t.Error("output was published despite a non-directory component in the path")
+	}
+}
+
 func TestOutputReplacedAtomically(t *testing.T) {
 	dir := t.TempDir()
 	leftPath := filepath.Join(dir, "left.json")
