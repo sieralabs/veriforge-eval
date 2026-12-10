@@ -119,6 +119,14 @@ test("email normalization lowercases and trims, keeping unicode letters", () => 
   assert.equal(r.normalized, "café@example.com");
 });
 
+test("normalized addresses stay valid: unicode lowercasing round-trips", () => {
+  // İ lowercases to "i" + U+0307 (combining dot above).
+  const r = checkAddress("İ@example.com", "auto", true);
+  assert.equal(r.verdict, "valid email");
+  assert.equal(isEmail(r.normalized as string), true);
+  assert.equal(normalizeEmail("İ@BÜYÜK.example"), "i̇@büyük.example");
+});
+
 test("url normalization keeps path, query, and fragment case", () => {
   assert.equal(normalizeUrl("HTTPS://Example.COM/"), "https://example.com");
   assert.equal(
@@ -128,4 +136,11 @@ test("url normalization keeps path, query, and fragment case", () => {
   assert.equal(normalizeUrl("https://example.com/a/"), "https://example.com/a/");
   assert.equal(normalizeUrl("//Example.COM/X"), "//example.com/X");
   assert.equal(normalizeUrl("mailto:User@Example.com"), "mailto:User@Example.com");
+});
+
+test("url normalization treats a backslash as a path separator", () => {
+  // WHATWG URL parsing: "https://Example.com\Case" has path "/Case".
+  assert.equal(isUrl("https://Example.com\\Case"), true);
+  assert.equal(normalizeUrl("https://Example.com\\Case"), "https://example.com\\Case");
+  assert.equal(normalizeUrl("https://Example.com\\Case?Q=1"), "https://example.com\\Case?Q=1");
 });

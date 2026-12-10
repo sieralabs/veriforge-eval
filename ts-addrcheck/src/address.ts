@@ -16,9 +16,11 @@ const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const HIERARCHICAL_SCHEMES = new Set(["http", "https", "ftp", "ftps"]);
 const OPAQUE_SCHEMES = new Set(["mailto"]);
 
-// atext characters, extended with Unicode letters and digits so that
-// internationalized addresses such as café@example.com are accepted.
-const ATEXT_RE = /^[\p{L}\p{N}!#$%&'*+/=?^_`{|}~-]+$/u;
+// atext characters, extended with Unicode letters, digits, and combining
+// marks so that internationalized addresses such as café@example.com
+// are accepted and stay valid after Unicode lowercasing (İ lowercases
+// to "i" + U+0307).
+const ATEXT_RE = /^[\p{L}\p{N}\p{M}!#$%&'*+/=?^_`{|}~-]+$/u;
 
 // Addresses are single tokens: control characters and spaces are not
 // valid inside them (this also stops WHATWG URL parsing from silently
@@ -40,8 +42,8 @@ function isDomain(s: string): boolean {
   if (labels.length < 2) return false;
   return labels.every((label, i) => {
     if (label === "" || label.length > 63) return false;
-    if (!/^[\p{L}\p{N}]([\p{L}\p{N}-]*[\p{L}\p{N}])?$/u.test(label)) return false;
-    if (i === labels.length - 1 && !/^\p{L}{2,}$/u.test(label)) return false;
+    if (!/^[\p{L}\p{N}]([\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u.test(label)) return false;
+    if (i === labels.length - 1 && !/^\p{L}[\p{L}\p{M}]+$/u.test(label)) return false;
     return true;
   });
 }
@@ -104,13 +106,15 @@ export function normalizeEmail(addr: string): string {
 export function normalizeUrl(addr: string): string {
   const s = stripControl(addr).trim();
   if (s.startsWith("//")) {
-    const end = s.slice(2).search(/[\/?#]/);
+    // WHATWG URL parsing treats a backslash as a path separator for
+    // special schemes, so it ends the authority here too.
+    const end = s.slice(2).search(/[\/\\?#]/);
     const authorityEnd = end === -1 ? s.length : end + 2;
     const head = s.slice(0, authorityEnd).toLowerCase();
     const tail = s.slice(authorityEnd);
     return head + (tail === "/" ? "" : tail);
   }
-  const m = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\/?#]*)([\/?#]?.*)$/s.exec(s);
+  const m = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\/\\?#]*)([\/\\?#]?.*)$/s.exec(s);
   if (m) {
     return m[1].toLowerCase() + m[2].toLowerCase() + (m[3] === "/" ? "" : m[3]);
   }
