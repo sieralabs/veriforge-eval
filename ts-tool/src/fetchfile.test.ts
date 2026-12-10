@@ -398,6 +398,31 @@ test("createPartStream stages privately and preserves destination modes", async 
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("permission tightening during a download is not undone by publication", async () => {
+  const out = tmpFile("tighten.txt");
+  fs.writeFileSync(out, "old");
+  if (process.platform !== "win32") fs.chmodSync(out, 0o644);
+  await withServer(
+    (_req, res) => {
+      res.writeHead(200);
+      res.write("part ");
+      setTimeout(() => res.end("done"), 400);
+    },
+    async (base) => {
+      const run = runCli([`${base}/file`, "--output", out]);
+      // Tighten the destination while the body is still in flight.
+      await new Promise((r) => setTimeout(r, 150));
+      if (process.platform !== "win32") fs.chmodSync(out, 0o600);
+      const r = await run;
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(fs.readFileSync(out, "utf8"), "part done");
+      if (process.platform !== "win32") {
+        assert.equal(fs.statSync(out).mode & 0o777, 0o600);
+      }
+    }
+  );
+});
+
 test("exits 2 on usage errors", async () => {
   const noArgs = await runCli([]);
   assert.equal(noArgs.code, 2);

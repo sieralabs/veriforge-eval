@@ -183,6 +183,7 @@ export interface PartStream {
   out: fs.WriteStream;
   part: string;
   stageDir: string;
+  mode: number;
   dev: bigint;
   ino: bigint;
 }
@@ -222,6 +223,7 @@ export function createPartStream(dest: string): PartStream {
         out: fs.createWriteStream(candidate, { fd }),
         part: candidate,
         stageDir,
+        mode,
         dev: st.dev,
         ino: st.ino,
       };
@@ -271,6 +273,7 @@ function consumeBody(
     let stageDir: string | undefined;
     let ownedDev: bigint | undefined;
     let ownedIno: bigint | undefined;
+    let stagedMode: number | undefined;
     let settled = false;
     let sourceEnded = false;
     let pendingWrites = 0;
@@ -344,6 +347,7 @@ function consumeBody(
         out = staged.out;
         part = staged.part;
         stageDir = staged.stageDir;
+        stagedMode = staged.mode;
         ownedDev = staged.dev;
         ownedIno = staged.ino;
       } catch (err) {
@@ -374,6 +378,24 @@ function consumeBody(
         if (timer !== undefined) {
           clearTimeout(timer);
           timer = undefined;
+        }
+        // Re-read the destination right before publication: if its owner
+        // changed the permissions while the download was running, commit
+        // with the current mode instead of restoring the snapshot taken
+        // at staging time.
+        try {
+          const destMode = fs.statSync(dest).mode & 0o777;
+          if (destMode !== stagedMode) {
+            fs.chmodSync(part as string, destMode);
+          }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+            // The destination was removed during the download; publish
+            // with the staged mode.
+          } else {
+            fail(new DownloadError(`cannot write ${dest}: ${(err as Error).message}`));
+            return;
+          }
         }
         // Publish only the exact staging file this invocation created. The
         // staging directory is private to this process, so the entry cannot
