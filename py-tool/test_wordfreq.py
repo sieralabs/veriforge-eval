@@ -91,6 +91,22 @@ class CliTest(unittest.TestCase):
             exit_code = wordfreq.main(["/no/such/file.txt"])
         self.assertEqual(exit_code, 1)
 
+    def test_stdout_write_failure_returns_exit_code_1(self):
+        path = self._write_input("hello world")
+
+        class BrokenStdout(io.StringIO):
+            def write(self, s):
+                raise OSError("broken pipe")
+
+        with redirect_stdout(BrokenStdout()):
+            exit_code = wordfreq.main([path])
+        self.assertEqual(exit_code, 1)
+
+    def test_output_write_failure_returns_exit_code_1(self):
+        path = self._write_input("hello world")
+        exit_code = wordfreq.main([path, "--output", "/tmp"])
+        self.assertEqual(exit_code, 1)
+
     def test_unknown_flag_exits_with_code_2(self):
         with self.assertRaises(SystemExit) as ctx:
             wordfreq.main(["--nope"])

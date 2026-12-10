@@ -11,8 +11,10 @@ by count descending. `--output -` (the default) prints to stdout.
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 
 WORD_RE = re.compile(r"[A-Za-z0-9]+")
 LOWER_TABLE = str.maketrans(
@@ -45,6 +47,28 @@ def rank_words(counts, top=None):
 
 def build_report(counts, top=None):
     return dict(rank_words(counts, top))
+
+
+def write_report(path, payload):
+    """Write *payload* to *path* atomically.
+
+    The report is staged in a sibling temporary file and moved into place,
+    so a failed or interrupted write cannot destroy an existing report.
+    """
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp_path = tempfile.mkstemp(
+        dir=directory, prefix=".wordfreq-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def main(argv=None):
@@ -83,11 +107,17 @@ def main(argv=None):
     payload = json.dumps(build_report(counts, args.top), indent=2) + "\n"
 
     if args.output == "-":
-        sys.stdout.write(payload)
+        try:
+            sys.stdout.write(payload)
+            sys.stdout.flush()
+        except OSError as exc:
+            # Swap in a sink so interpreter shutdown does not retry the flush.
+            sys.stdout = open(os.devnull, "w")
+            print(f"wordfreq: cannot write to stdout: {exc}", file=sys.stderr)
+            return 1
     else:
         try:
-            with open(args.output, "w", encoding="utf-8") as f:
-                f.write(payload)
+            write_report(args.output, payload)
         except OSError as exc:
             print(
                 f"wordfreq: cannot write {args.output}: {exc}", file=sys.stderr
