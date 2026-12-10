@@ -249,12 +249,19 @@ def test_output_file_replaces_existing_destination(tmp_path, capsys):
     assert "OLD PAGE" not in page
 
 
+def assert_private_mode(path):
+    """Assert owner-only permissions; Unix-only (Windows uses ACLs)."""
+    if sys.platform != "win32":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
 def test_output_file_is_private(tmp_path):
     csv_path = write_csv(tmp_path, "A,B\n1,2\n")
     out_path = tmp_path / "out.html"
     code = main(["--input", csv_path, "--output", str(out_path)])
     assert code == 0
-    assert stat.S_IMODE(out_path.stat().st_mode) == 0o600
+    assert "<td>2</td>" in out_path.read_text(encoding="utf-8")
+    assert_private_mode(out_path)
 
 
 def test_overwritten_output_becomes_private(tmp_path):
@@ -264,8 +271,8 @@ def test_overwritten_output_becomes_private(tmp_path):
     out_path.chmod(0o644)
     code = main(["--input", csv_path, "--output", str(out_path)])
     assert code == 0
-    assert stat.S_IMODE(out_path.stat().st_mode) == 0o600
     assert "<td>2</td>" in out_path.read_text(encoding="utf-8")
+    assert_private_mode(out_path)
 
 
 def test_stdout_write_failure_exits_2(tmp_path):

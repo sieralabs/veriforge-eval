@@ -151,12 +151,19 @@ def write_stdout(page):
         sys.stdout.write(page)
         sys.stdout.flush()
     except (OSError, UnicodeError) as exc:
-        print("csvhtml: cannot write to stdout: {}".format(exc), file=sys.stderr)
-        sys.stderr.flush()
-        # Exit hard: interpreter shutdown would retry the failed flush
-        # and override the file-error exit status (Python exits 120 when
-        # flushing standard streams fails during cleanup).
-        os._exit(2)
+        # Diagnostics are best-effort: a failing stderr write must not
+        # prevent exiting with the file-error status.
+        try:
+            print("csvhtml: cannot write to stdout: {}".format(exc), file=sys.stderr)
+            sys.stderr.flush()
+        except OSError:
+            pass
+        finally:
+            # Exit hard: interpreter shutdown would retry the failed
+            # flush and override the file-error exit status (Python
+            # exits 120 when flushing standard streams fails during
+            # cleanup).
+            os._exit(2)
 
 
 def write_file(path, page):
