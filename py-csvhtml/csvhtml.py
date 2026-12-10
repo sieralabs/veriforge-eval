@@ -23,6 +23,7 @@ import csv
 import html
 import os
 import re
+import stat
 import sys
 import tempfile
 
@@ -167,15 +168,26 @@ def write_file(path, page):
     the previous file (possibly the source CSV when input and output
     name the same path). Render to a temporary file in the destination
     directory first and rename it into place.
+
+    Permissions: the staged file stays private (mkstemp creates it with
+    mode 0600). When the destination already exists, its current mode is
+    preserved, applied to the open file descriptor rather than by
+    pathname. A new destination therefore stays private instead of
+    inheriting a umask-derived mode.
     """
     directory = os.path.dirname(os.path.abspath(path))
+    try:
+        dest_mode = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        dest_mode = None
     tmp_fd, tmp_path = tempfile.mkstemp(
         dir=directory, prefix=".csvhtml-", suffix=".tmp"
     )
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
+            if dest_mode is not None:
+                os.fchmod(tmp_fd, dest_mode)
             handle.write(page)
-        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, path)
     except BaseException:
         with contextlib.suppress(OSError):

@@ -1,6 +1,7 @@
 """Tests for csvhtml: CSV-to-HTML table conversion."""
 
 import os
+import stat
 import subprocess
 import sys
 import textwrap
@@ -246,6 +247,25 @@ def test_output_file_replaces_existing_destination(tmp_path, capsys):
     page = out_path.read_text(encoding="utf-8")
     assert "<title>New</title>" in page
     assert "OLD PAGE" not in page
+
+
+def test_output_file_preserves_destination_mode(tmp_path):
+    csv_path = write_csv(tmp_path, "A,B\n1,2\n")
+    out_path = tmp_path / "out.html"
+    out_path.write_text("OLD", encoding="utf-8")
+    out_path.chmod(0o600)
+    code = main(["--input", csv_path, "--output", str(out_path)])
+    assert code == 0
+    assert stat.S_IMODE(out_path.stat().st_mode) == 0o600
+    assert "<td>2</td>" in out_path.read_text(encoding="utf-8")
+
+
+def test_new_output_file_is_private(tmp_path):
+    csv_path = write_csv(tmp_path, "A,B\n1,2\n")
+    out_path = tmp_path / "out.html"
+    code = main(["--input", csv_path, "--output", str(out_path)])
+    assert code == 0
+    assert stat.S_IMODE(out_path.stat().st_mode) == 0o600
 
 
 def test_stdout_write_failure_exits_2(tmp_path):
