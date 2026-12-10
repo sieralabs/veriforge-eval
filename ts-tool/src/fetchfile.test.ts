@@ -293,7 +293,9 @@ test("a failed download never truncates an existing destination", async () => {
       assert.equal(r.code, 1);
       assert.ok(r.stderr.includes("--max-bytes"), r.stderr);
       assert.equal(fs.readFileSync(out, "utf8"), "original content");
-      const leftovers = fs.readdirSync(path.dirname(out)).filter((f) => f.includes(".part"));
+      const leftovers = fs
+        .readdirSync(path.dirname(out))
+        .filter((f) => f.includes(".part") || f.endsWith(".d"));
       assert.deepEqual(leftovers, []);
     }
   );
@@ -355,18 +357,20 @@ test("redactUrl strips userinfo from URLs used in output", () => {
   assert.equal(redactUrl(new URL("http://example.com/f")).href, "http://example.com/f");
 });
 
-test("createPartStream never follows a pre-existing staging entry", async () => {
+test("createPartStream stages inside a private directory and skips occupied names", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fetchfile-stage-"));
   const dest = path.join(dir, "out.bin");
-  const canary = path.join(dir, "canary.txt");
-  fs.writeFileSync(canary, "do not touch");
-  // Occupy the first predictable staging name with a symlink to the canary.
-  fs.symlinkSync(canary, path.join(dir, `.out.bin.fetchfile-${process.pid}-0.part`));
-  const { out, part } = createPartStream(dest);
-  assert.ok(!part.endsWith(`fetchfile-${process.pid}-0.part`), part);
+  // Occupy the first predictable staging directory name.
+  fs.mkdirSync(path.join(dir, `.out.bin.fetchfile-${process.pid}-0.d`));
+  const { out, part, stageDir } = createPartStream(dest);
+  assert.ok(stageDir.endsWith(`fetchfile-${process.pid}-1.d`), stageDir);
+  assert.equal(path.dirname(part), stageDir);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(stageDir).mode & 0o777, 0o700);
+  } else {
+    assert.ok(fs.existsSync(stageDir));
+  }
   await new Promise<void>((resolve) => out.end(() => resolve()));
-  assert.equal(fs.readFileSync(canary, "utf8"), "do not touch");
-  assert.equal(fs.readFileSync(part, "utf8"), "");
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -375,9 +379,8 @@ test("createPartStream stages privately and preserves destination modes", async 
   const dest = path.join(dir, "out.bin");
   // No destination yet: staging defaults to owner-only.
   const first = createPartStream(dest);
-  const firstMode = fs.statSync(first.part).mode & 0o777;
   if (process.platform !== "win32") {
-    assert.equal(firstMode, 0o600);
+    assert.equal(fs.statSync(first.part).mode & 0o777, 0o600);
   } else {
     assert.ok(fs.existsSync(first.part));
   }

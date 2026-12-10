@@ -182,16 +182,20 @@ function openStream(target: URL, deadline: number): Promise<http.IncomingMessage
 export interface PartStream {
   out: fs.WriteStream;
   part: string;
-  dev: number;
-  ino: number;
+  stageDir: string;
+  dev: bigint;
+  ino: bigint;
 }
 
-// Open a staging file for the download. The file is created exclusively
-// (never following a pre-existing entry or symlink) with the destination's
-// mode when it already exists, or 0o600 otherwise, so downloaded bytes are
-// never exposed broader than the destination they replace. The returned
-// dev/ino pair identifies the file this invocation owns, so publication and
-// cleanup never act on an entry someone else swapped in at the same name.
+// Open a staging file for the download. The staging file lives inside a
+// private 0700 directory created for this invocation, so no other local
+// principal can create, replace, or follow entries in the staging
+// namespace. It is created exclusively (never following a pre-existing
+// entry or symlink) with the destination's mode when it already exists,
+// or 0o600 otherwise, so downloaded bytes are never exposed broader than
+// the destination they replace. The returned dev/ino pair identifies the
+// file this invocation owns, so publication and cleanup never act on an
+// entry someone else swapped in at the same name.
 export function createPartStream(dest: string): PartStream {
   const dir = path.dirname(dest);
   const base = path.basename(dest);
@@ -203,21 +207,53 @@ export function createPartStream(dest: string): PartStream {
   }
   let lastErr: unknown;
   for (let attempt = 0; attempt < 8; attempt++) {
-    const candidate = path.join(dir, `.${base}.fetchfile-${process.pid}-${attempt}.part`);
+    const stageDir = path.join(dir, `.${base}.fetchfile-${process.pid}-${attempt}.d`);
+    try {
+      fs.mkdirSync(stageDir, { mode: 0o700 });
+    } catch (err) {
+      lastErr = err;
+      continue;
+    }
+    const candidate = path.join(stageDir, "data.part");
     try {
       const fd = fs.openSync(candidate, "wx", mode);
-      const st = fs.fstatSync(fd);
+      const st = fs.fstatSync(fd, { bigint: true });
       return {
         out: fs.createWriteStream(candidate, { fd }),
         part: candidate,
+        stageDir,
         dev: st.dev,
         ino: st.ino,
       };
     } catch (err) {
       lastErr = err;
+      try {
+        fs.rmdirSync(stageDir);
+      } catch {
+        // Leave a possible leftover for the OS; nothing else to do.
+      }
     }
   }
-  throw new DownloadError(`cannot create a staging file in ${dir}: ${(lastErr as Error).message}`);
+  throw new DownloadError(`cannot create a staging directory in ${dir}: ${(lastErr as Error).message}`);
+}
+
+// One process-lifetime stdout error listener fans errors out to the
+// currently active download handlers. It stays attached even when no
+// download is running, so a late EPIPE after settlement is absorbed
+// instead of crashing the process, and each download deregisters its
+// sink when it settles.
+type StdoutErrorSink = (err: Error) => void;
+const stdoutErrorSinks = new Set<StdoutErrorSink>();
+let stdoutErrorListenerInstalled = false;
+
+function routeStdoutErrors(sink: StdoutErrorSink): void {
+  if (!stdoutErrorListenerInstalled) {
+    stdoutErrorListenerInstalled = true;
+    process.stdout.on("error", (err: Error) => {
+      for (const s of [...stdoutErrorSinks]) s(err);
+    });
+  }
+  stdoutErrorSinks.add(sink);
 }
 
 function consumeBody(
@@ -232,8 +268,9 @@ function consumeBody(
     const toStdout = dest === "-";
     let out: fs.WriteStream | undefined;
     let part: string | undefined;
-    let ownedDev: number | undefined;
-    let ownedIno: number | undefined;
+    let stageDir: string | undefined;
+    let ownedDev: bigint | undefined;
+    let ownedIno: bigint | undefined;
     let settled = false;
     let sourceEnded = false;
     let pendingWrites = 0;
@@ -244,18 +281,34 @@ function consumeBody(
       fail(new DownloadError(`cannot write to stdout: ${err.message}`));
     }
 
+    const removeStdoutSink = (): void => {
+      stdoutErrorSinks.delete(onStdoutError);
+    };
+
     // Remove a staging entry only if it is still the exact file this
-    // invocation created, never an entry swapped in at the same name.
-    const unlinkIfOwned = (): void => {
-      if (part === undefined || ownedDev === undefined || ownedIno === undefined) return;
-      try {
-        const st = fs.statSync(part);
-        if (st.dev === ownedDev && st.ino === ownedIno) {
-          fs.promises.unlink(part).catch(() => undefined);
+    // invocation created, never an entry swapped in at the same name,
+    // then drop the private staging directory. lstat is used so a
+    // substituted symlink at the staging path is detected instead of
+    // validating its target.
+    const cleanupStage = (): void => {
+      if (part === undefined || stageDir === undefined) return;
+      const partPath = part;
+      const dirPath = stageDir;
+      void (async () => {
+        try {
+          const st = fs.lstatSync(partPath, { bigint: true });
+          if (st.dev === ownedDev && st.ino === ownedIno) {
+            await fs.promises.unlink(partPath);
+          }
+        } catch {
+          // Already gone; nothing to unlink.
         }
-      } catch {
-        // Already gone; nothing to clean up.
-      }
+        try {
+          await fs.promises.rmdir(dirPath);
+        } catch {
+          // Someone left content behind or the directory is already gone.
+        }
+      })();
     };
 
     const fail = (err: Error): void => {
@@ -263,13 +316,12 @@ function consumeBody(
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
       res.destroy();
-      // The stdout error listener stays attached: late errors after settle
-      // are absorbed by the settled guard instead of crashing the process.
+      removeStdoutSink();
       if (!toStdout && out !== undefined) {
         // The staged part file is removed only after the stream is fully
         // closed, so an open that completes late still gets cleaned up.
         out.destroy();
-        out.once("close", () => unlinkIfOwned());
+        out.once("close", () => cleanupStage());
       }
       reject(err);
     };
@@ -282,15 +334,16 @@ function consumeBody(
     timer = setTimeout(() => fail(new DownloadError("request timed out")), remaining);
 
     if (toStdout) {
-      process.stdout.on("error", onStdoutError);
+      routeStdoutErrors(onStdoutError);
     } else {
-      // Stage the write in a sibling part-file and rename it into place once
-      // the body completed, so a failed download never truncates an existing
-      // destination.
+      // Stage the write in a private sibling directory and rename it into
+      // place once the body completed, so a failed download never truncates
+      // an existing destination.
       try {
         const staged = createPartStream(dest);
         out = staged.out;
         part = staged.part;
+        stageDir = staged.stageDir;
         ownedDev = staged.dev;
         ownedIno = staged.ino;
       } catch (err) {
@@ -304,6 +357,7 @@ function consumeBody(
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
+      removeStdoutSink();
       resolve({ bytes, finalUrl });
     };
 
@@ -321,9 +375,11 @@ function consumeBody(
           clearTimeout(timer);
           timer = undefined;
         }
-        // Publish only the exact staging file this invocation created.
+        // Publish only the exact staging file this invocation created. The
+        // staging directory is private to this process, so the entry cannot
+        // be replaced between this check and the rename.
         try {
-          const st = fs.statSync(part as string);
+          const st = fs.lstatSync(part as string, { bigint: true });
           if (st.dev !== ownedDev || st.ino !== ownedIno) {
             fail(new DownloadError(`cannot write ${dest}: the staging file was replaced`));
             return;
@@ -336,10 +392,11 @@ function consumeBody(
           if (settled) return;
           settled = true;
           if (renameErr) {
-            unlinkIfOwned();
+            cleanupStage();
             reject(new DownloadError(`cannot write ${dest}: ${renameErr.message}`));
             return;
           }
+          if (stageDir !== undefined) fs.promises.rmdir(stageDir).catch(() => undefined);
           resolve({ bytes, finalUrl });
         });
       });
