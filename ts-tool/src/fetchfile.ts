@@ -181,6 +181,7 @@ function openStream(target: URL, deadline: number): Promise<http.IncomingMessage
 
 export interface PartStream {
   out: fs.WriteStream;
+  fd: number;
   part: string;
   stageDir: string;
   mode: number;
@@ -221,6 +222,7 @@ export function createPartStream(dest: string): PartStream {
       const st = fs.fstatSync(fd, { bigint: true });
       return {
         out: fs.createWriteStream(candidate, { fd }),
+        fd,
         part: candidate,
         stageDir,
         mode,
@@ -274,6 +276,7 @@ function consumeBody(
     let ownedDev: bigint | undefined;
     let ownedIno: bigint | undefined;
     let stagedMode: number | undefined;
+    let stagedFd: number | undefined;
     let settled = false;
     let sourceEnded = false;
     let pendingWrites = 0;
@@ -345,6 +348,7 @@ function consumeBody(
       try {
         const staged = createPartStream(dest);
         out = staged.out;
+        stagedFd = staged.fd;
         part = staged.part;
         stageDir = staged.stageDir;
         stagedMode = staged.mode;
@@ -367,6 +371,29 @@ function consumeBody(
 
     const finishFile = (): void => {
       const stream = out as fs.WriteStream;
+      // Re-read the destination's current mode and apply it to the file
+      // this invocation opened (the fd), never to a re-resolved staging
+      // path. fchmod is not umask-adjusted, so the published file always
+      // ends up with exactly this mode; a destination that was removed
+      // mid-download keeps the intended staged mode. Note: replacement
+      // preserves ordinary permission bits only; POSIX ACLs and other
+      // extended access controls are not carried over (see README).
+      try {
+        let mode: number;
+        try {
+          mode = fs.statSync(dest).mode & 0o777;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+            mode = stagedMode as number;
+          } else {
+            throw err;
+          }
+        }
+        fs.fchmodSync(stagedFd as number, mode);
+      } catch (err) {
+        fail(new DownloadError(`cannot write ${dest}: ${(err as Error).message}`));
+        return;
+      }
       stream.end((err?: Error | null) => {
         if (settled) return;
         if (err) {
@@ -378,24 +405,6 @@ function consumeBody(
         if (timer !== undefined) {
           clearTimeout(timer);
           timer = undefined;
-        }
-        // Re-read the destination right before publication: if its owner
-        // changed the permissions while the download was running, commit
-        // with the current mode instead of restoring the snapshot taken
-        // at staging time.
-        try {
-          const destMode = fs.statSync(dest).mode & 0o777;
-          if (destMode !== stagedMode) {
-            fs.chmodSync(part as string, destMode);
-          }
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-            // The destination was removed during the download; publish
-            // with the staged mode.
-          } else {
-            fail(new DownloadError(`cannot write ${dest}: ${(err as Error).message}`));
-            return;
-          }
         }
         // Publish only the exact staging file this invocation created. The
         // staging directory is private to this process, so the entry cannot

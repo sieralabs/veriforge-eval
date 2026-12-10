@@ -402,17 +402,36 @@ test("permission tightening during a download is not undone by publication", asy
   const out = tmpFile("tighten.txt");
   fs.writeFileSync(out, "old");
   if (process.platform !== "win32") fs.chmodSync(out, 0o644);
+  // Hold the response open until the test has observed the staged bytes.
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
   await withServer(
     (_req, res) => {
       res.writeHead(200);
       res.write("part ");
-      setTimeout(() => res.end("done"), 400);
+      void gate.then(() => res.end("done"));
     },
     async (base) => {
       const run = runCli([`${base}/file`, "--output", out]);
+      const dir = path.dirname(out);
+      const deadline = Date.now() + 5000;
+      let staged = false;
+      while (Date.now() < deadline) {
+        const entries = fs
+          .readdirSync(dir)
+          .filter((f) => f.endsWith(".d") && fs.existsSync(path.join(dir, f, "data.part")));
+        if (entries.length > 0) {
+          for (const e of entries) {
+            if (fs.statSync(path.join(dir, e, "data.part")).size > 0) staged = true;
+          }
+        }
+        if (staged) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.ok(staged, "staging file never became non-empty");
       // Tighten the destination while the body is still in flight.
-      await new Promise((r) => setTimeout(r, 150));
       if (process.platform !== "win32") fs.chmodSync(out, 0o600);
+      release?.();
       const r = await run;
       assert.equal(r.code, 0, r.stderr);
       assert.equal(fs.readFileSync(out, "utf8"), "part done");

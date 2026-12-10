@@ -36,8 +36,12 @@ fetchfile <url> --output <path> [--timeout <ms>] [--max-bytes <n>]
 
 - `--output <path>` — file path to write the downloaded bytes to. The path is
   canonicalized to an absolute path; it must not be a directory. File output is
-  staged in a sibling part-file and renamed into place only after the download
-  succeeds, so a failed download never truncates an existing destination.
+  staged in a private sibling directory and renamed into place only after the
+  download succeeds, so a failed download never truncates an existing
+  destination. At commit time the destination's current permission bits are
+  re-applied to the published file (chmod is not umask-adjusted); note that
+  replacement preserves ordinary permission bits only — POSIX ACLs and other
+  extended access controls are not carried over.
 - `--output -` — write the downloaded bytes to stdout (the summary line goes
   to stderr in this mode, so the byte stream stays clean).
 - `--timeout <ms>` — total time budget for the whole download, including any
