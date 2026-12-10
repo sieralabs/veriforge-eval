@@ -180,7 +180,9 @@ def main(argv=None):
         print("jsonfmt: invalid JSON: %s" % exc, file=sys.stderr)
         raise SystemExit(1) from None
     pretty = format_json(data, indent=args.indent, sort_keys=args.sort_keys)
-    if args.output:
+    # Compare against None so an explicitly empty --output value is
+    # rejected by the write path instead of falling back to stdout.
+    if args.output is not None:
         try:
             with open(args.output, "w", encoding="utf-8") as fh:
                 fh.write(pretty + "\n")
