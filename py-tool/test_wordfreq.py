@@ -174,6 +174,30 @@ class OutputDestinationTest(unittest.TestCase):
         with open(out_path, encoding="utf-8") as f:
             self.assertEqual(json.load(f), {})
 
+    def test_output_refuses_dot_component_after_regular_file(self):
+        path = self._write_input("a b a")
+        fd, out_path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("{}")
+        self.addCleanup(os.unlink, out_path)
+        exit_code = wordfreq.main([path, "--output", out_path + "/."])
+        self.assertEqual(exit_code, 1)
+        with open(out_path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {})
+
+    def test_output_refuses_symlink_with_directory_requirement(self):
+        path = self._write_input("a b a")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "report.json")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("{}")
+            link = os.path.join(tmpdir, "link.json")
+            os.symlink(target + "/", link)
+            exit_code = wordfreq.main([path, "--output", link])
+            self.assertEqual(exit_code, 1)
+            with open(target, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {})
+
     def test_unknown_flag_exits_with_code_2(self):
         with self.assertRaises(SystemExit) as ctx:
             wordfreq.main(["--nope"])

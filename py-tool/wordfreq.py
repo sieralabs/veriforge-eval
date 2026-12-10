@@ -62,9 +62,15 @@ def write_report(path, payload):
     """
     if not os.path.basename(path):
         # A trailing separator requires the path to name a directory,
-        # which this tool refuses to write to. Check before realpath()
-        # normalizes the separator away.
+        # which this tool refuses to write to.
         raise OSError(f"output path must name a file: {path}")
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        pass  # New destination; staging still needs the parent to exist.
+    # Other OSError from the native lookup (e.g. ENOTDIR for paths like
+    # "report.json/." or a symlink target naming a file as a directory)
+    # propagate and are reported as an invalid output path.
     target = os.path.realpath(path)
     if os.path.exists(target) and not stat.S_ISREG(os.stat(target).st_mode):
         raise OSError(f"refusing to replace non-regular file: {path}")
