@@ -221,7 +221,11 @@ func writeOutput(dest string, data []byte, inputs []string, stdout io.Writer) er
 		return err
 	}
 
-	if fi, err := os.Stat(dest); err == nil && fi.IsDir() {
+	if fi, err := os.Lstat(dest); err == nil && fi.IsDir() {
+		// Lstat, so a destination whose final component is a symlink to a
+		// directory stays replaceable: the rename replaces the symlink
+		// entry, not its target. A trailing separator resolves the link and
+		// is still caught as a directory.
 		return fmt.Errorf("output path %s is a directory", dest)
 	}
 
@@ -361,6 +365,14 @@ func resolveDirPath(dir string) (string, error) {
 			continue
 		case "..":
 			if len(cur) > 0 {
+				// Consuming ".." requires search permission on the component
+				// it pops, exactly as the kernel enforces during path
+				// resolution; checking the component's metadata alone does
+				// not require that permission.
+				popped := "/" + strings.Join(cur, "/")
+				if _, err := os.Lstat(popped + "/."); err != nil {
+					return "", err
+				}
 				cur = cur[:len(cur)-1]
 			}
 		default:
@@ -431,6 +443,23 @@ func samePath(a, b string) bool {
 	return kernelPath(a) == kernelPath(b)
 }
 
+// outputAliasesInput reports whether publishing to dest would overwrite an
+// input document. A destination whose final component is a symlink never
+// aliases an input: the rename replaces the symlink entry and leaves the
+// target untouched. Aliases through symlinked parent directories are still
+// caught, and the rooted publication rechecks the destination entry.
+func outputAliasesInput(dest string, inputs []string) bool {
+	if fi, err := os.Lstat(dest); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	for _, in := range inputs {
+		if samePath(dest, in) {
+			return true
+		}
+	}
+	return false
+}
+
 // run parses args, performs the merge, and returns the process exit code.
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("jsonmerge", flag.ContinueOnError)
@@ -456,7 +485,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	// Writing the merge result over an input would destroy the original
 	// document, so refuse instead of losing it. Stdout is never an input.
-	if *output != "-" && (samePath(*output, *leftFile) || samePath(*output, *rightFile)) {
+	if *output != "-" && outputAliasesInput(*output, []string{*leftFile, *rightFile}) {
 		fmt.Fprintln(stderr, "output path must differ from the input paths")
 		return exitUsage
 	}

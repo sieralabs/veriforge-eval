@@ -561,6 +561,45 @@ func TestParentRefThroughFileComponentRejected(t *testing.T) {
 	}
 }
 
+func TestOutputSymlinkToInputEntryReplaced(t *testing.T) {
+	// A destination whose final component is a symlink pointing at an
+	// input: the rename replaces the symlink entry, and the input document
+	// survives untouched.
+	base := t.TempDir()
+	inPath := filepath.Join(base, "doc.json")
+	otherPath := filepath.Join(base, "other.json")
+	if err := os.WriteFile(inPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(base, "link.json")
+	if err := os.Symlink(inPath, dest); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut strings.Builder
+	code := run([]string{"--left", inPath, "--right", otherPath, "--output", dest}, &out, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (destination symlink entry is replaceable)", code, exitOK)
+	}
+	inData, err := os.ReadFile(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(inData)) != `{"a": 1}` {
+		t.Errorf("input document was modified: %s", inData)
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"a":1,"b":2}`; strings.TrimSpace(string(data)) != want {
+		t.Errorf("merged file = %s, want %s", strings.TrimSpace(string(data)), want)
+	}
+}
+
 func TestOutputReplacedAtomically(t *testing.T) {
 	dir := t.TempDir()
 	leftPath := filepath.Join(dir, "left.json")
