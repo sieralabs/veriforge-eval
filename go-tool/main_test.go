@@ -1,0 +1,195 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// runCLI runs the tool in-process against two JSON documents and returns the
+// exit code, merged output (from --output -), and stderr.
+func runCLI(t *testing.T, left, right string, extra ...string) (int, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	rightPath := filepath.Join(dir, "right.json")
+	if err := os.WriteFile(leftPath, []byte(left), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightPath, []byte(right), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{"--left", leftPath, "--right", rightPath, "--output", "-"}, extra...)
+	var out, errOut strings.Builder
+	code := run(args, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestDisjointKeysMerge(t *testing.T) {
+	code, out, _ := runCLI(t, `{"a": 1, "b": 2}`, `{"c": 3}`)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	want := `{"a":1,"b":2,"c":3}`
+	if strings.TrimSpace(out) != want {
+		t.Errorf("merged = %s, want %s", strings.TrimSpace(out), want)
+	}
+}
+
+func TestRightSideWinsOnScalarConflict(t *testing.T) {
+	code, out, stderr := runCLI(t, `{"a": 1, "b": 2}`, `{"a": 9}`, "--report")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	if !strings.Contains(strings.TrimSpace(out), `"a":9`) {
+		t.Errorf("merged = %s, want right value 9 for key a", out)
+	}
+	if !strings.Contains(stderr, "a: left=1 right=9") {
+		t.Errorf("report missing conflict entry, got: %s", stderr)
+	}
+}
+
+func TestEqualScalarsNoConflict(t *testing.T) {
+	_, _, stderr := runCLI(t, `{"a": 1}`, `{"a": 1}`, "--report")
+	if !strings.Contains(stderr, "conflicts: 0") {
+		t.Errorf("expected 0 conflicts, got: %s", stderr)
+	}
+}
+
+func TestArraysReplacedWholesale(t *testing.T) {
+	code, out, stderr := runCLI(t, `{"items": [1, 2, 3], "keep": true}`, `{"items": [9]}`, "--report")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	merged := strings.TrimSpace(out)
+	if !strings.Contains(merged, `"items":[9]`) {
+		t.Errorf("merged = %s, want right array [9]", merged)
+	}
+	if !strings.Contains(merged, `"keep":true`) {
+		t.Errorf("merged = %s, want unrelated key keep preserved", merged)
+	}
+	if !strings.Contains(stderr, "conflicts: 0") {
+		t.Errorf("array replacement must not be a conflict, got: %s", stderr)
+	}
+}
+
+func TestNestedObjectFromRightWins(t *testing.T) {
+	code, out, _ := runCLI(t, `{"srv": {"port": 80}}`, `{"srv": {"tls": true}}`)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	if !strings.Contains(strings.TrimSpace(out), `"srv":{"tls":true}`) {
+		t.Errorf("merged = %s, want right object under srv", out)
+	}
+}
+
+func TestReportNotPrintedByDefault(t *testing.T) {
+	_, _, stderr := runCLI(t, `{"a": 1}`, `{"a": 2}`)
+	if strings.Contains(stderr, "conflict") {
+		t.Errorf("report printed without --report, got: %s", stderr)
+	}
+}
+
+func TestScalarTypeConflictReported(t *testing.T) {
+	_, out, stderr := runCLI(t, `{"name": 1}`, `{"name": "prod"}`, "--report")
+	if !strings.Contains(strings.TrimSpace(out), `"name":"prod"`) {
+		t.Errorf("merged = %s, want right value prod for key name", out)
+	}
+	if !strings.Contains(stderr, `name: left=1 right="prod"`) {
+		t.Errorf("report missing type conflict entry, got: %s", stderr)
+	}
+}
+
+func TestSeparateNestedObjectsBothKept(t *testing.T) {
+	_, out, _ := runCLI(t, `{"a": {"x": 1}}`, `{"b": {"y": 2}}`)
+	merged := strings.TrimSpace(out)
+	for _, want := range []string{`"a":{"x":1}`, `"b":{"y":2}`} {
+		if !strings.Contains(merged, want) {
+			t.Errorf("merged = %s, want %s", merged, want)
+		}
+	}
+}
+
+func TestTypeMismatchRightWins(t *testing.T) {
+	_, out, stderr := runCLI(t, `{"a": {"x": 1}}`, `{"a": 2}`, "--report")
+	if !strings.Contains(strings.TrimSpace(out), `"a":2`) {
+		t.Errorf("merged = %s, want scalar 2 for key a", out)
+	}
+	if !strings.Contains(stderr, "a: left=") {
+		t.Errorf("report missing type mismatch entry, got: %s", stderr)
+	}
+}
+
+func TestOutputToFile(t *testing.T) {
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	rightPath := filepath.Join(dir, "right.json")
+	outPath := filepath.Join(dir, "merged.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var errOut strings.Builder
+	code := run([]string{"--left", leftPath, "--right", rightPath, "--output", outPath}, &strings.Builder{}, &errOut)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read merged output: %v", err)
+	}
+	if want := `{"a":1,"b":2}`; strings.TrimSpace(string(data)) != want {
+		t.Errorf("merged file = %s, want %s", strings.TrimSpace(string(data)), want)
+	}
+}
+
+func TestInvalidJSONExitsOne(t *testing.T) {
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	badPath := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badPath, []byte(`{"a": `), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	code := run([]string{"--left", leftPath, "--right", badPath, "--output", "-"}, &out, &errOut)
+	if code != exitError {
+		t.Errorf("exit code = %d, want %d", code, exitError)
+	}
+	if !strings.Contains(errOut.String(), "parse") {
+		t.Errorf("stderr missing parse error, got: %s", errOut.String())
+	}
+}
+
+func TestMissingFileExitsOne(t *testing.T) {
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	code := run([]string{"--left", leftPath, "--right", filepath.Join(dir, "nope.json"), "--output", "-"}, &out, &errOut)
+	if code != exitError {
+		t.Errorf("exit code = %d, want %d", code, exitError)
+	}
+}
+
+func TestBadUsageExitsTwo(t *testing.T) {
+	cases := [][]string{
+		{"--left", "x.json"},                                      // missing --right and --output
+		{"--left", "x", "--right", "y"},                           // missing --output
+		{"--unknown", "x"},                                        // unknown flag
+		{"--left", "x", "--right", "y", "--output", "-", "extra"}, // stray arg
+	}
+	for _, args := range cases {
+		var out, errOut strings.Builder
+		if code := run(args, &out, &errOut); code != exitUsage {
+			t.Errorf("run(%q) exit code = %d, want %d", args, code, exitUsage)
+		}
+	}
+}

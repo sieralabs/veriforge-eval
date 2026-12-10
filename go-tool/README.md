@@ -1,0 +1,83 @@
+# jsonmerge
+
+A small Go CLI that deep-merges two JSON files.
+
+## What it does
+
+`jsonmerge` reads two JSON documents, merges them into one, and writes the
+result to a file or to stdout:
+
+- **Deep merge**: objects are merged recursively, key by key. When both
+  sides have the same key and at least one side holds an object, the merge
+  descends into both objects and combines their keys.
+- **Scalars**: when both sides have the same key with different scalar
+  values, the **right side wins** and the conflict is recorded in the
+  conflict report (key path, left value, right value).
+- **Arrays**: arrays are **replaced wholesale** by the right side; the left
+  array is never merged element by element.
+- **Keys present only on one side** are carried through to the merged
+  document unchanged.
+
+## Usage
+
+```
+jsonmerge --left left.json --right right.json --output merged.json
+```
+
+Flags:
+
+| Flag        | Meaning                                             |
+| ----------- | --------------------------------------------------- |
+| `--left`    | path to the left (base) JSON file                    |
+| `--right`   | path to the right (override) JSON file               |
+| `--output`  | path for the merged JSON file, or `-` for stdout     |
+| `--report`  | print a conflict report to stderr                    |
+
+## Examples
+
+Base file `left.json`:
+
+```json
+{"server": {"port": 80, "host": "a.local"}, "items": [1, 2, 3]}
+```
+
+Override file `right.json`:
+
+```json
+{"server": {"port": 8080, "tls": true}, "items": [9]}
+```
+
+```
+$ jsonmerge --left left.json --right right.json --output merged.json --report
+conflicts: 1
+  server.port: left=80 right=8080
+```
+
+`merged.json`:
+
+```json
+{"server": {"port": 8080, "host": "a.local", "tls": true}, "items": [9]}
+```
+
+Write to stdout instead of a file:
+
+```
+$ jsonmerge --left left.json --right right.json --output -
+```
+
+## Exit codes
+
+| Code | Meaning                              |
+| ---- | ------------------------------------ |
+| 0    | success (conflicts may still exist) |
+| 1    | invalid JSON or unreadable file     |
+| 2    | bad flags / usage error             |
+
+## Development
+
+Standard library only; no external dependencies.
+
+```
+go build ./...
+go test ./...
+```
