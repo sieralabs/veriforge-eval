@@ -136,6 +136,32 @@ test("resolveDestination canonicalizes and rejects bad paths", () => {
   assert.throws(() => resolveDestination(""), UsageError);
   assert.throws(() => resolveDestination("a\0b"), UsageError);
   assert.throws(() => resolveDestination(dir), UsageError);
+  const target = path.join(dir, "real.txt");
+  fs.writeFileSync(target, "target");
+  fs.symlinkSync(target, path.join(dir, "link.txt"));
+  assert.throws(() => resolveDestination(path.join(dir, "link.txt")), UsageError);
+});
+
+test("refuses to write through a symlink destination", async () => {
+  const body = "payload";
+  await withServer(
+    (_req, res) => {
+      res.writeHead(200);
+      res.end(body);
+    },
+    async (base) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fetchfile-symlink-"));
+      const target = path.join(dir, "real.txt");
+      fs.writeFileSync(target, "target");
+      const link = path.join(dir, "link.txt");
+      fs.symlinkSync(target, link);
+      const r = await runCli([`${base}/file`, "--output", link]);
+      assert.equal(r.code, 2);
+      assert.ok(r.stderr.includes("symlink"), r.stderr);
+      assert.equal(fs.readFileSync(target, "utf8"), "target");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  );
 });
 
 test("downloads a file to the output path", async () => {

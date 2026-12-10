@@ -115,16 +115,21 @@ export function redactUrl(target: URL): URL {
 }
 
 // Validate and canonicalize the --output destination. Returns the absolute
-// path to write to, or "-" for stdout.
+// path to write to, or "-" for stdout. Symlink destinations are refused so
+// that validation, access-policy selection, and publication all operate on
+// the same regular file.
 export function resolveDestination(raw: string): string {
   if (raw === "") throw new UsageError("--output must not be empty");
   if (raw.includes("\0")) throw new UsageError("--output must not contain null bytes");
   const dest = path.resolve(raw);
   let st: fs.Stats | undefined;
   try {
-    st = fs.statSync(dest);
+    st = fs.lstatSync(dest);
   } catch {
     // Destination does not exist yet; nothing to check.
+  }
+  if (st !== undefined && st.isSymbolicLink()) {
+    throw new UsageError(`--output "${dest}" is a symlink; refusing to write through it`);
   }
   if (st !== undefined && st.isDirectory()) {
     throw new UsageError(`--output "${dest}" is a directory`);
@@ -227,24 +232,38 @@ export function createPartStream(dest: string): PartStream {
     const candidate = path.join(stageDir, "data.part");
     try {
       const fd = fs.openSync(candidate, "wx", mode);
-      // Re-verify the directory identity around the open: if the entry
-      // was swapped between creation and open, do not use it.
-      const recheck = fs.lstatSync(stageDir);
-      if (!recheck.isDirectory() || recheck.dev !== dirSt.dev || recheck.ino !== dirSt.ino) {
-        fs.closeSync(fd);
-        lastErr = new DownloadError(`staging directory ${stageDir} was replaced`);
-        continue;
+      // Ownership of the descriptor stays with this loop until the stream
+      // has been created; every failing path below closes it.
+      let transferred = false;
+      try {
+        // Re-verify the directory identity around the open: if the entry
+        // was swapped between creation and open, do not use it.
+        const recheck = fs.lstatSync(stageDir);
+        if (!recheck.isDirectory() || recheck.dev !== dirSt.dev || recheck.ino !== dirSt.ino) {
+          throw new DownloadError(`staging directory ${stageDir} was replaced`);
+        }
+        const st = fs.fstatSync(fd, { bigint: true });
+        const out = fs.createWriteStream(candidate, { fd });
+        transferred = true;
+        return {
+          out,
+          fd,
+          part: candidate,
+          stageDir,
+          mode,
+          dev: st.dev,
+          ino: st.ino,
+        };
+      } catch (err) {
+        if (!transferred) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // Nothing further to do; the descriptor is gone either way.
+          }
+        }
+        throw err;
       }
-      const st = fs.fstatSync(fd, { bigint: true });
-      return {
-        out: fs.createWriteStream(candidate, { fd }),
-        fd,
-        part: candidate,
-        stageDir,
-        mode,
-        dev: st.dev,
-        ino: st.ino,
-      };
     } catch (err) {
       lastErr = err;
       try {
