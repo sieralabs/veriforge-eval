@@ -22,6 +22,8 @@ export interface Options {
 export interface DownloadResult {
   bytes: number;
   finalUrl: string;
+  /** The destination the download committed to: "-" for stdout, else an absolute path. */
+  dest: string;
 }
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
@@ -401,7 +403,7 @@ function consumeBody(
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
       removeStdoutSink();
-      resolve({ bytes, finalUrl });
+      resolve({ bytes, finalUrl, dest });
     };
 
     const finishFile = (): void => {
@@ -427,7 +429,13 @@ function consumeBody(
           let uid: number | undefined;
           let gid: number | undefined;
           try {
-            const destSt = fs.statSync(dest);
+            // lstat, not stat: if the destination became a symlink during
+            // the transfer, refuse the commit instead of copying the link
+            // target's metadata and publishing into the link's parent.
+            const destSt = fs.lstatSync(dest);
+            if (destSt.isSymbolicLink()) {
+              throw new DownloadError(`cannot write ${dest}: it became a symlink during the download`);
+            }
             mode = destSt.mode & 0o777;
             uid = destSt.uid;
             gid = destSt.gid;
@@ -474,7 +482,7 @@ function consumeBody(
             return;
           }
           if (stageDir !== undefined) fs.promises.rmdir(stageDir).catch(() => undefined);
-          resolve({ bytes, finalUrl });
+          resolve({ bytes, finalUrl, dest });
         });
       });
     };
@@ -578,9 +586,8 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   try {
-    const { bytes, finalUrl } = await download(opts);
-    const dest = opts.output === "-" ? "stdout" : resolveDestination(opts.output);
-    const line = `wrote ${bytes} bytes to ${dest} from ${finalUrl}\n`;
+    const { bytes, finalUrl, dest: committed } = await download(opts);
+    const line = `wrote ${bytes} bytes to ${committed === "-" ? "stdout" : committed} from ${finalUrl}\n`;
     if (opts.output === "-") process.stderr.write(line);
     else process.stdout.write(line);
     return 0;

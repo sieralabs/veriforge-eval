@@ -46,7 +46,11 @@ fetchfile <url> --output <path> [--timeout <ms>] [--max-bytes <n>]
   (chmod is not umask-adjusted; ownership is preserved where the platform
   supports chown). Note that replacement preserves ordinary permission
   bits and owner/group only — POSIX ACLs and other extended access
-  controls are not carried over.
+  controls are not carried over. On Windows, the private staging
+  directory inherits the parent's access policy instead of a POSIX mode
+  (the Node standard library cannot set Windows ACLs); ensure the
+  output parent directory provides an appropriately restricted policy
+  there.
 - `--output -` — write the downloaded bytes to stdout (the summary line goes
   to stderr in this mode, so the byte stream stays clean).
 - `--timeout <ms>` — total time budget for the whole download, including any
