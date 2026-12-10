@@ -173,7 +173,9 @@ def write_file(path, page):
     is copied onto it). Nothing is ever exposed to other local users,
     and no destination's group or umask-derived access is silently
     widened or carried over. Broader access is an explicit policy:
-    chmod the published file afterwards if it is needed.
+    chmod the published file afterwards if it is needed. The guarantee
+    assumes a trusted output directory: an untrusted principal with
+    write access to the directory could substitute directory entries.
     """
     directory = os.path.dirname(os.path.abspath(path))
     tmp_fd, tmp_path = tempfile.mkstemp(
