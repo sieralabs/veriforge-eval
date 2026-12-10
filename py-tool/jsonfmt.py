@@ -198,6 +198,21 @@ def write_output(path, text):
         )
         raise SystemExit(2) from None
     directory = os.path.dirname(os.path.abspath(path))
+    try:
+        existing = os.stat(path)
+    except OSError:
+        existing = None
+    if existing is not None and not hasattr(os, "chown"):
+        # This platform cannot carry the destination's access rules over
+        # to the replacement file (os.chown does not exist), so leave
+        # the destination unchanged rather than risk broadening its
+        # access. New destinations are unaffected.
+        print(
+            "jsonfmt: cannot write %r: cannot preserve the access rules "
+            "of the existing destination" % path,
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
     tmp_path = None
     try:
         fd, tmp_path = tempfile.mkstemp(
@@ -205,24 +220,14 @@ def write_output(path, text):
         )
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
-        # Restore an existing destination's owner, group, and permissions
-        # so the replacement does not expose it to a wider audience (the
-        # temporary file is created with the process's group and a
-        # restrictive mode). A new destination keeps the private default.
-        # If the destination's identity cannot be restored, the error
-        # handler below leaves the destination unchanged.
-        try:
-            existing = os.stat(path)
-        except OSError:
-            existing = None
         if existing is not None:
-            # Preserve the destination's Unix ownership where the
-            # platform supports it. os.chown does not exist everywhere
-            # (e.g. not on Windows), and there st_gid carries no
-            # meaningful group identity, so restoring the permission
-            # bits alone is correct on such platforms.
-            if hasattr(os, "chown"):
-                os.chown(tmp_path, existing.st_uid, existing.st_gid)
+            # Restore the destination's owner, group, and permissions so
+            # the replacement does not expose it to a wider audience
+            # (the temporary file is created with the process's group
+            # and a restrictive mode). If the identity cannot be
+            # restored, the error handler leaves the destination
+            # unchanged.
+            os.chown(tmp_path, existing.st_uid, existing.st_gid)
             os.chmod(tmp_path, existing.st_mode & 0o7777)
         os.replace(tmp_path, path)
     except OSError as exc:

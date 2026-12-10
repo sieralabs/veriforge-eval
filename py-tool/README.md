@@ -17,7 +17,10 @@ be valid UTF-8, and documents nested too deeply for the interpreter to
 process are rejected with a clean error instead of a traceback. When
 `--output` is given, the result is written to a temporary file and moved
 into place only after it is complete, so a write failure never leaves a
-truncated or partial document.
+truncated or partial document. On platforms without Unix ownership
+support (such as Windows), `jsonfmt` refuses to overwrite an existing
+`--output` destination, because its access rules cannot be carried
+over; writing to a new path works normally.
 
 ## Usage
 

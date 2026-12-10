@@ -238,17 +238,30 @@ class WriteOutputTests(unittest.TestCase):
     """Unit tests for the output writer."""
 
     def test_write_output_without_chown_support(self):
-        # Simulate platforms where os.chown does not exist (Windows).
-        real_chown = os.chown
-        try:
+        # Simulate platforms where os.chown does not exist (Windows):
+        # writing a new destination works, but an existing destination is
+        # left unchanged rather than replaced with access rules that
+        # cannot be carried over.
+        real_chown = getattr(os, "chown", None)
+        if real_chown is not None:
             del os.chown
+        try:
             with tempfile.TemporaryDirectory() as tmp:
-                out_path = os.path.join(tmp, "out.json")
-                jsonfmt.write_output(out_path, "{}")
-                with open(out_path, "r", encoding="utf-8") as fh:
+                new_path = os.path.join(tmp, "new.json")
+                jsonfmt.write_output(new_path, "{}")
+                with open(new_path, "r", encoding="utf-8") as fh:
                     self.assertEqual(fh.read(), "{}")
+                existing_path = os.path.join(tmp, "existing.json")
+                with open(existing_path, "w", encoding="utf-8") as fh:
+                    fh.write("old")
+                with self.assertRaises(SystemExit) as ctx:
+                    jsonfmt.write_output(existing_path, "{}")
+                self.assertEqual(ctx.exception.code, 2)
+                with open(existing_path, "r", encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "old")
         finally:
-            os.chown = real_chown
+            if real_chown is not None:
+                os.chown = real_chown
 
 
 if __name__ == "__main__":
