@@ -376,13 +376,21 @@ test("createPartStream stages privately and preserves destination modes", async 
   // No destination yet: staging defaults to owner-only.
   const first = createPartStream(dest);
   const firstMode = fs.statSync(first.part).mode & 0o777;
-  assert.equal(firstMode, 0o600);
+  if (process.platform !== "win32") {
+    assert.equal(firstMode, 0o600);
+  } else {
+    assert.ok(fs.existsSync(first.part));
+  }
   await new Promise<void>((resolve) => first.out.end(() => resolve()));
   // Existing destination with stricter bits: staging inherits them.
   fs.writeFileSync(dest, "existing");
   fs.chmodSync(dest, 0o400);
   const second = createPartStream(dest);
-  assert.equal(fs.statSync(second.part).mode & 0o777, 0o400);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(second.part).mode & 0o777, 0o400);
+  } else {
+    assert.ok(fs.existsSync(second.part));
+  }
   await new Promise<void>((resolve) => second.out.end(() => resolve()));
   fs.rmSync(dir, { recursive: true, force: true });
 });

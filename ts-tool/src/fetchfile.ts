@@ -179,11 +179,20 @@ function openStream(target: URL, deadline: number): Promise<http.IncomingMessage
   });
 }
 
+export interface PartStream {
+  out: fs.WriteStream;
+  part: string;
+  dev: number;
+  ino: number;
+}
+
 // Open a staging file for the download. The file is created exclusively
 // (never following a pre-existing entry or symlink) with the destination's
 // mode when it already exists, or 0o600 otherwise, so downloaded bytes are
-// never exposed broader than the destination they replace.
-export function createPartStream(dest: string): { out: fs.WriteStream; part: string } {
+// never exposed broader than the destination they replace. The returned
+// dev/ino pair identifies the file this invocation owns, so publication and
+// cleanup never act on an entry someone else swapped in at the same name.
+export function createPartStream(dest: string): PartStream {
   const dir = path.dirname(dest);
   const base = path.basename(dest);
   let mode = 0o600;
@@ -197,7 +206,13 @@ export function createPartStream(dest: string): { out: fs.WriteStream; part: str
     const candidate = path.join(dir, `.${base}.fetchfile-${process.pid}-${attempt}.part`);
     try {
       const fd = fs.openSync(candidate, "wx", mode);
-      return { out: fs.createWriteStream(candidate, { fd }), part: candidate };
+      const st = fs.fstatSync(fd);
+      return {
+        out: fs.createWriteStream(candidate, { fd }),
+        part: candidate,
+        dev: st.dev,
+        ino: st.ino,
+      };
     } catch (err) {
       lastErr = err;
     }
@@ -217,6 +232,8 @@ function consumeBody(
     const toStdout = dest === "-";
     let out: fs.WriteStream | undefined;
     let part: string | undefined;
+    let ownedDev: number | undefined;
+    let ownedIno: number | undefined;
     let settled = false;
     let sourceEnded = false;
     let pendingWrites = 0;
@@ -227,20 +244,32 @@ function consumeBody(
       fail(new DownloadError(`cannot write to stdout: ${err.message}`));
     }
 
+    // Remove a staging entry only if it is still the exact file this
+    // invocation created, never an entry swapped in at the same name.
+    const unlinkIfOwned = (): void => {
+      if (part === undefined || ownedDev === undefined || ownedIno === undefined) return;
+      try {
+        const st = fs.statSync(part);
+        if (st.dev === ownedDev && st.ino === ownedIno) {
+          fs.promises.unlink(part).catch(() => undefined);
+        }
+      } catch {
+        // Already gone; nothing to clean up.
+      }
+    };
+
     const fail = (err: Error): void => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
       res.destroy();
-      if (toStdout) {
-        process.stdout.removeListener("error", onStdoutError);
-      } else if (out !== undefined) {
+      // The stdout error listener stays attached: late errors after settle
+      // are absorbed by the settled guard instead of crashing the process.
+      if (!toStdout && out !== undefined) {
         // The staged part file is removed only after the stream is fully
         // closed, so an open that completes late still gets cleaned up.
         out.destroy();
-        out.once("close", () => {
-          if (part !== undefined) fs.promises.unlink(part).catch(() => undefined);
-        });
+        out.once("close", () => unlinkIfOwned());
       }
       reject(err);
     };
@@ -262,8 +291,10 @@ function consumeBody(
         const staged = createPartStream(dest);
         out = staged.out;
         part = staged.part;
+        ownedDev = staged.dev;
+        ownedIno = staged.ino;
       } catch (err) {
-        reject(err instanceof DownloadError ? err : new DownloadError((err as Error).message));
+        fail(err instanceof DownloadError ? err : new DownloadError((err as Error).message));
         return;
       }
       out.on("error", (err) => fail(new DownloadError(`cannot write ${dest}: ${err.message}`)));
@@ -273,7 +304,6 @@ function consumeBody(
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
-      process.stdout.removeListener("error", onStdoutError);
       resolve({ bytes, finalUrl });
     };
 
@@ -291,11 +321,22 @@ function consumeBody(
           clearTimeout(timer);
           timer = undefined;
         }
+        // Publish only the exact staging file this invocation created.
+        try {
+          const st = fs.statSync(part as string);
+          if (st.dev !== ownedDev || st.ino !== ownedIno) {
+            fail(new DownloadError(`cannot write ${dest}: the staging file was replaced`));
+            return;
+          }
+        } catch (err) {
+          fail(new DownloadError(`cannot write ${dest}: ${(err as Error).message}`));
+          return;
+        }
         fs.rename(part as string, dest, (renameErr) => {
           if (settled) return;
           settled = true;
           if (renameErr) {
-            if (part !== undefined) fs.promises.unlink(part).catch(() => undefined);
+            unlinkIfOwned();
             reject(new DownloadError(`cannot write ${dest}: ${renameErr.message}`));
             return;
           }

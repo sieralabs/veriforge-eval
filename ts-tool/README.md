@@ -41,7 +41,10 @@ fetchfile <url> --output <path> [--timeout <ms>] [--max-bytes <n>]
 - `--output -` — write the downloaded bytes to stdout (the summary line goes
   to stderr in this mode, so the byte stream stays clean).
 - `--timeout <ms>` — total time budget for the whole download, including any
-  redirect hops (default: 30000, max: 2147483647, Node's timer limit).
+  redirect hops (default: 30000, max: 2147483647, Node's timer limit). The
+  budget covers the request up to the point the response body has been fully
+  written to the staging file; the final local rename that publishes the
+  destination is not counted against it.
 - `--max-bytes <n>` — reject the download if the response body exceeds this
   many bytes (default: unlimited).
 
