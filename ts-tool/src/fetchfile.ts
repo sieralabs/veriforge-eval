@@ -194,7 +194,6 @@ export interface PartStream {
   fd: number;
   part: string;
   stageDir: string;
-  mode: number;
   dev: bigint;
   ino: bigint;
 }
@@ -255,7 +254,6 @@ export function createPartStream(dest: string): PartStream {
           fd,
           part: candidate,
           stageDir,
-          mode,
           dev: st.dev,
           ino: st.ino,
         };
@@ -315,7 +313,6 @@ function consumeBody(
     let stageDir: string | undefined;
     let ownedDev: bigint | undefined;
     let ownedIno: bigint | undefined;
-    let stagedMode: number | undefined;
     let stagedFd: number | undefined;
     let settled = false;
     let sourceEnded = false;
@@ -391,7 +388,7 @@ function consumeBody(
         stagedFd = staged.fd;
         part = staged.part;
         stageDir = staged.stageDir;
-        stagedMode = staged.mode;
+        stagedFd = staged.fd;
         ownedDev = staged.dev;
         ownedIno = staged.ino;
       } catch (err) {
@@ -425,8 +422,8 @@ function consumeBody(
         // preserved on platforms that support chown. Replacement preserves
         // ordinary permission bits and owner/group only — POSIX ACLs and
         // other extended access controls are not carried over (see
-        // README). A destination removed mid-download keeps the intended
-        // staged mode and ownership.
+        // README). A destination that no longer exists at commit time is
+        // treated as a fresh private creation: owner-only mode, no chown.
         try {
           let mode: number;
           let uid: number | undefined;
@@ -447,7 +444,11 @@ function consumeBody(
             gid = destSt.gid;
           } catch (err2) {
             if ((err2 as NodeJS.ErrnoException).code === "ENOENT") {
-              mode = stagedMode as number;
+              // The destination vanished during the download: treat the
+              // publication as a fresh private creation instead of
+              // re-applying the old file's mode, which could grant its
+              // group access to this process's group.
+              mode = 0o600;
             } else {
               throw err2;
             }
