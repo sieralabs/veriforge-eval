@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -169,6 +170,38 @@ func TestRunEmptyInputFile(t *testing.T) {
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("expected no output for an empty input file, got %q", stdout.String())
+	}
+}
+
+func TestRunMissingInputFileFails(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--input", filepath.Join(t.TempDir(), "missing.txt")}, &stdout, &stderr)
+	if code != 1 {
+		t.Errorf("run with a missing input file exited %d, want 1", code)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("expected no stdout for a missing input file, got %q", stdout.String())
+	}
+	if stderr.Len() == 0 {
+		t.Errorf("expected an error message on stderr for a missing input file")
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("write rejected")
+}
+
+func TestRunStdoutWriteErrorFails(t *testing.T) {
+	input := writeFileT(t, t.TempDir(), "input.txt", "a\nb\n")
+	var stderr bytes.Buffer
+	code := run([]string{"--input", input}, failingWriter{}, &stderr)
+	if code != 1 {
+		t.Errorf("run with a failing stdout exited %d, want 1", code)
+	}
+	if stderr.Len() == 0 {
+		t.Errorf("expected an error message on stderr for a failed stdout write")
 	}
 }
 

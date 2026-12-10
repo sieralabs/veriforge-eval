@@ -99,9 +99,12 @@ func process(lines []string, opts options) []string {
 }
 
 // readLines loads the input file and splits it into lines.
-func readLines(path string) []string {
-	data, _ := os.ReadFile(path)
-	return splitLines(string(data))
+func readLines(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return splitLines(string(data)), nil
 }
 
 // writeLines writes each line followed by a newline to the output file.
@@ -131,7 +134,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "linesort: the --input flag is required")
 		return 2
 	}
-	lines := readLines(*input)
+	lines, err := readLines(*input)
+	if err != nil {
+		fmt.Fprintf(stderr, "linesort: %v\n", err)
+		return 1
+	}
 	out := process(lines, options{count: *count, reverse: *reverse})
 	if *output != "" {
 		if err := writeLines(*output, out); err != nil {
@@ -141,7 +148,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	for _, line := range out {
-		fmt.Fprintln(stdout, line)
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			fmt.Fprintf(stderr, "linesort: %v\n", err)
+			return 1
+		}
 	}
 	return 0
 }
