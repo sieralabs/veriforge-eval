@@ -163,6 +163,17 @@ class OutputDestinationTest(unittest.TestCase):
             self.assertEqual(exit_code, 1)
             self.assertTrue(stat.S_ISFIFO(os.stat(fifo).st_mode))
 
+    def test_output_refuses_trailing_separator_on_regular_file(self):
+        path = self._write_input("a b a")
+        fd, out_path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("{}")
+        self.addCleanup(os.unlink, out_path)
+        exit_code = wordfreq.main([path, "--output", out_path + "/"])
+        self.assertEqual(exit_code, 1)
+        with open(out_path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {})
+
     def test_unknown_flag_exits_with_code_2(self):
         with self.assertRaises(SystemExit) as ctx:
             wordfreq.main(["--nope"])

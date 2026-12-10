@@ -14,7 +14,11 @@ wordfreq input.txt [--output out.json] [--top N] [--min-length N]
   The destination is resolved through symlinks and replaced atomically:
   the existing file's permissions are preserved, and a failed write
   leaves the previous report intact. Non-regular destinations
-  (directories, FIFOs, devices) are refused with exit code 1.
+  (directories, FIFOs, devices) are refused with exit code 1, as is a
+  trailing path separator. The caller is expected to have exclusive
+  control of the output directory: the destination type is validated
+  just before the atomic replacement, and a concurrent writer swapping
+  the destination in that window is not detected.
   Use `-` (the default) to print to stdout.
 - `--top N` — keep only the N most frequent words.
 - `--min-length N` — skip words shorter than N characters.

@@ -60,6 +60,11 @@ def write_report(path, payload):
     therefore cannot destroy the current report. Non-regular
     destinations (directories, FIFOs, devices) are refused.
     """
+    if not os.path.basename(path):
+        # A trailing separator requires the path to name a directory,
+        # which this tool refuses to write to. Check before realpath()
+        # normalizes the separator away.
+        raise OSError(f"output path must name a file: {path}")
     target = os.path.realpath(path)
     if os.path.exists(target) and not stat.S_ISREG(os.stat(target).st_mode):
         raise OSError(f"refusing to replace non-regular file: {path}")
