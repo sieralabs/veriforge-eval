@@ -1,5 +1,4 @@
 import { closeSync, openSync, readSync } from "fs";
-import { StringDecoder } from "node:string_decoder";
 import { Format, checkAddress } from "./address";
 
 // A single record larger than this is rejected instead of being
@@ -9,46 +8,47 @@ export const MAX_RECORD_BYTES = 64 * 1024;
 export class RecordLimitError extends Error {}
 
 // Stream records (one per line, LF or CRLF terminated) through a
-// fixed-size buffer. A record longer than MAX_RECORD_BYTES fails with
-// a controlled error rather than exhausting memory; the limit is
-// measured in UTF-8 bytes, not UTF-16 code units.
+// fixed-size buffer. Framing happens on raw bytes, so the record
+// limit is exact for CRLF and multibyte input, and decoding cannot
+// make the accounting drift between records. A record longer than
+// MAX_RECORD_BYTES fails with a controlled error rather than
+// exhausting memory.
 function* readRecords(fd: number): Generator<string> {
   const chunk = Buffer.alloc(64 * 1024);
-  const decoder = new StringDecoder("utf8");
-  let pending = "";
-  let pendingBytes = 0;
+  let pending = Buffer.alloc(0);
   for (;;) {
     const n = readSync(fd, chunk, 0, chunk.length, null);
     if (n === 0) break;
-    pendingBytes += n;
-    pending += decoder.write(chunk.subarray(0, n));
-    let nl = pending.indexOf("\n");
+    pending = Buffer.concat([pending, chunk.subarray(0, n)]);
+    let nl = pending.indexOf(0x0a);
     while (nl !== -1) {
-      const line = pending.slice(0, nl);
-      pending = pending.slice(nl + 1);
-      const lineBytes = Buffer.byteLength(line);
-      pendingBytes -= lineBytes + 1;
-      if (lineBytes > MAX_RECORD_BYTES) {
+      // A CR belongs to the terminator, not the payload, so an
+      // exactly-64-KiB record passes with either spelling.
+      let end = nl;
+      if (end > 0 && pending[end - 1] === 0x0d) end -= 1;
+      if (end > MAX_RECORD_BYTES) {
         throw new RecordLimitError(
           `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
         );
       }
-      yield line.endsWith("\r") ? line.slice(0, -1) : line;
-      nl = pending.indexOf("\n");
+      const line = pending.subarray(0, end).toString("utf8");
+      pending = pending.subarray(nl + 1);
+      yield line;
+      nl = pending.indexOf(0x0a);
     }
-    if (pendingBytes > MAX_RECORD_BYTES) {
+    if (pending.length > MAX_RECORD_BYTES) {
       throw new RecordLimitError(
         `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
       );
     }
   }
-  const tail = pending + decoder.end();
-  if (tail !== "") {
-    if (Buffer.byteLength(tail) > MAX_RECORD_BYTES) {
-      throw new RecordLimitError(
-        `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
-      );
-    }
+  if (pending.length > MAX_RECORD_BYTES) {
+    throw new RecordLimitError(
+      `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
+    );
+  }
+  if (pending.length > 0) {
+    const tail = pending.toString("utf8");
     yield tail.endsWith("\r") ? tail.slice(0, -1) : tail;
   }
 }
@@ -132,7 +132,7 @@ export function parseArgs(argv: string[]): Options {
   return opts;
 }
 
-export function run(argv: string[]): number {
+export async function run(argv: string[]): Promise<number> {
   let opts: Options;
   try {
     opts = parseArgs(argv);
@@ -166,12 +166,16 @@ export function run(argv: string[]): number {
   }
   try {
     // One verdict per input line. Records stream through a fixed-size
-    // buffer, so the batch size does not affect memory use.
+    // buffer, so the batch size does not affect memory use, and reads
+    // pause while the output pipe is full.
     for (const line of readRecords(fd)) {
       const r = checkAddress(line, opts.format, opts.normalize);
-      process.stdout.write(`${line} -> ${r.verdict}`);
-      if (r.normalized !== null) process.stdout.write(` | normalized: ${r.normalized}`);
-      process.stdout.write("\n");
+      let out = `${line} -> ${r.verdict}`;
+      if (r.normalized !== null) out += ` | normalized: ${r.normalized}`;
+      out += "\n";
+      if (!process.stdout.write(out)) {
+        await new Promise<void>((resolve) => process.stdout.once("drain", resolve));
+      }
     }
   } catch (e) {
     if (e instanceof RecordLimitError) {

@@ -70,6 +70,12 @@ test("punycode domains validate like their decoded forms", () => {
   assert.equal(checkAddress("user@xn--e1afmkfd.xn--p1ai").verdict, "valid email");
 });
 
+test("idna-legal contextual characters stay accepted in domains", () => {
+  // U+00B7 is allowed between two letters by the IDNA rules.
+  assert.equal(isEmail("user@l·l.cat"), true);
+  assert.equal(isEmail("user@xn--ll-0ea.cat"), true);
+});
+
 test("empty and blank lines get a clean verdict instead of throwing", () => {
   for (const blank of ["", " ", "\t"]) {
     assert.equal(checkAddress(blank, "auto").verdict, "invalid (empty)", JSON.stringify(blank));
