@@ -71,6 +71,20 @@ def _reject_constant(name):
     raise ValueError("non-standard JSON constant '%s'" % name)
 
 
+def _object_pairs(pairs):
+    """Build an object, rejecting duplicate member names.
+
+    Keeping only the last value for a repeated name would silently discard
+    data, so a document with duplicate names is treated as invalid.
+    """
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate object member '%s'" % key)
+        obj[key] = value
+    return obj
+
+
 def parse_json(text):
     """Parse JSON text, keeping numeric values exact.
 
@@ -80,6 +94,7 @@ def parse_json(text):
         text,
         parse_float=decimal.Decimal,
         parse_constant=_reject_constant,
+        object_pairs_hook=_object_pairs,
     )
 
 

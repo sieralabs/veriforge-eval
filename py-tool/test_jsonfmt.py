@@ -109,6 +109,13 @@ class ValidationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 jsonfmt.parse_json(text)
 
+    def test_rejects_duplicate_member_names(self):
+        with self.assertRaises(ValueError):
+            jsonfmt.parse_json('{"a": 1, "a": 2}')
+        proc = run_cli(input_text='{"a": 1, "a": 2}')
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("jsonfmt: invalid JSON:", proc.stderr)
+
     def test_cli_rejects_nan_with_exit_one(self):
         proc = run_cli(input_text='{"a": NaN}')
         self.assertEqual(proc.returncode, 1)

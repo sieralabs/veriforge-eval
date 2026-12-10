@@ -8,9 +8,11 @@ and prints the document back out pretty-printed. The formatted output can go
 to stdout (the default) or to a file.
 
 Validation is strict JSON: the non-standard constants `NaN`, `Infinity`,
-and `-Infinity` are rejected as invalid input. Numeric values are kept
-exact (parsed with decimal arithmetic), so reformatting never changes a
-number — `9007199254740993.0` comes back out as `9007199254740993.0`.
+and `-Infinity` are rejected as invalid input, as are objects with
+duplicate member names (which would otherwise silently keep only the
+last value). Numeric values are kept exact (parsed with decimal
+arithmetic), so reformatting never changes a number —
+`9007199254740993.0` comes back out as `9007199254740993.0`.
 
 ## Usage
 
