@@ -114,7 +114,7 @@ func writeLines(path string, lines []string) error {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o644)
+	return os.WriteFile(path, []byte(b.String()), 0o600)
 }
 
 // run parses the arguments, processes the input file, and writes the

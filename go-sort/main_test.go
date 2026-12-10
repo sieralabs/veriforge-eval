@@ -156,6 +156,13 @@ func TestRunWritesOutputFile(t *testing.T) {
 	if got, want := string(data), "a\nb\n"; got != want {
 		t.Errorf("output file = %q, want %q", got, want)
 	}
+	info, err := os.Stat(output)
+	if err != nil {
+		t.Fatalf("statting output file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("output file mode = %o, want 600", got)
+	}
 	if stdout.Len() != 0 {
 		t.Errorf("expected no stdout output when --output is set, got %q", stdout.String())
 	}
