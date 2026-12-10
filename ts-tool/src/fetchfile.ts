@@ -133,6 +133,9 @@ export function resolveDestination(raw: string): string {
   if (st !== undefined && st.isSymbolicLink()) {
     throw new UsageError(`--output "${dest}" is a symlink; refusing to write through it`);
   }
+  if (st !== undefined && st.isDirectory()) {
+    throw new UsageError(`--output "${dest}" is a directory`);
+  }
   if (st !== undefined && !st.isFile()) {
     throw new UsageError(`--output "${dest}" is not a regular file`);
   }
@@ -435,6 +438,9 @@ function consumeBody(
             const destSt = fs.lstatSync(dest);
             if (destSt.isSymbolicLink()) {
               throw new DownloadError(`cannot write ${dest}: it became a symlink during the download`);
+            }
+            if (!destSt.isFile()) {
+              throw new DownloadError(`cannot write ${dest}: it is not a regular file`);
             }
             mode = destSt.mode & 0o777;
             uid = destSt.uid;

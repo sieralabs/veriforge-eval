@@ -489,6 +489,46 @@ test("refuses to replace a non-regular destination such as a FIFO", async () => 
   );
 });
 
+test("a destination swapped to a FIFO mid-download is not replaced", async () => {
+  if (process.platform === "win32") return;
+  const { execSync } = await import("node:child_process");
+  const out = tmpFile("swap-fifo.txt");
+  fs.writeFileSync(out, "old");
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await withServer(
+    (_req, res) => {
+      res.writeHead(200);
+      res.write("part ");
+      void gate.then(() => res.end("done"));
+    },
+    async (base) => {
+      const run = runCli([`${base}/file`, "--output", out]);
+      const dir = path.dirname(out);
+      const deadline = Date.now() + 5000;
+      let staged = false;
+      while (Date.now() < deadline) {
+        const entries = fs
+          .readdirSync(dir)
+          .filter((f) => f.endsWith(".d") && fs.existsSync(path.join(dir, f, "data.part")));
+        if (entries.length > 0) staged = true;
+        if (staged) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.ok(staged, "staging directory never appeared");
+      // Replace the regular destination with a FIFO while the body is open.
+      fs.unlinkSync(out);
+      execSync(`mkfifo ${JSON.stringify(out)}`);
+      release?.();
+      const r = await run;
+      assert.equal(r.code, 1);
+      assert.ok(r.stderr.includes("not a regular file"), r.stderr);
+      assert.ok(fs.statSync(out).isFIFO(), "the FIFO was replaced");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  );
+});
+
 test("exits 2 on usage errors", async () => {
   const noArgs = await runCli([]);
   assert.equal(noArgs.code, 2);
