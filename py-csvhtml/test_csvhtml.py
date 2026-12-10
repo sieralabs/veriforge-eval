@@ -219,6 +219,35 @@ def test_stdout_writes_utf8_in_ascii_locale(tmp_path):
     assert "Bérlín" in proc.stdout.decode("utf-8")
 
 
+def test_failed_write_preserves_existing_destination(tmp_path, monkeypatch, capsys):
+    csv_path = write_csv(tmp_path, "A,B\n1,2\n")
+    out_path = tmp_path / "out.html"
+    out_path.write_text("PREVIOUS CONTENT", encoding="utf-8")
+
+    def boom(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("os.replace", boom)
+    code = main(["--input", csv_path, "--output", str(out_path)])
+    assert code == 2
+    assert "cannot write" in capsys.readouterr().err
+    # The previous destination is intact and no temp file is left behind.
+    assert out_path.read_text(encoding="utf-8") == "PREVIOUS CONTENT"
+    leftovers = [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+    assert leftovers == []
+
+
+def test_output_file_replaces_existing_destination(tmp_path, capsys):
+    csv_path = write_csv(tmp_path, "A,B\n1,2\n")
+    out_path = tmp_path / "out.html"
+    out_path.write_text("OLD PAGE", encoding="utf-8")
+    code = main(["--input", csv_path, "--output", str(out_path), "--title", "New"])
+    assert code == 0
+    page = out_path.read_text(encoding="utf-8")
+    assert "<title>New</title>" in page
+    assert "OLD PAGE" not in page
+
+
 def test_stdout_write_failure_exits_2(tmp_path):
     csv_path = write_csv(tmp_path, "A,B\n1,2\n")
     module_dir = os.path.dirname(os.path.abspath(csvhtml.__file__))

@@ -18,11 +18,13 @@ Usage:
 """
 
 import argparse
+import contextlib
 import csv
 import html
 import os
 import re
 import sys
+import tempfile
 
 # Only http(s) URLs are linkified: an explicit scheme allowlist so cells
 # like "javascript:alert(1)" or "data:text/html,..." are never turned
@@ -157,6 +159,30 @@ def write_stdout(page):
         os._exit(2)
 
 
+def write_file(path, page):
+    """Write the page to path, replacing the destination atomically.
+
+    Opening the destination directly truncates it before the new
+    content is complete, so a failed or interrupted write would destroy
+    the previous file (possibly the source CSV when input and output
+    name the same path). Render to a temporary file in the destination
+    directory first and rename it into place.
+    """
+    directory = os.path.dirname(os.path.abspath(path))
+    tmp_fd, tmp_path = tempfile.mkstemp(
+        dir=directory, prefix=".csvhtml-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
+            handle.write(page)
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
 def convert(args):
     """Run the conversion for parsed arguments. Returns the exit code."""
     try:
@@ -174,9 +200,8 @@ def convert(args):
         write_stdout(page)
         return 0
     try:
-        with open(args.output, "w", encoding="utf-8") as handle:
-            handle.write(page)
-    except OSError as exc:
+        write_file(args.output, page)
+    except (OSError, UnicodeError) as exc:
         print("csvhtml: cannot write {}: {}".format(args.output, exc), file=sys.stderr)
         return 2
     return 0
