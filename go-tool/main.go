@@ -337,7 +337,9 @@ func splitPath(p string) (string, string) {
 	return ".", s
 }
 
-// symlinkLimit bounds symlink resolution depth, like the kernel's ELOOP limit.
+// symlinkLimit bounds the total number of symlink expansions performed
+// while resolving one path, like the kernel's ELOOP limit on total traversals
+// (a nesting-only limit would still allow exponential sibling expansions).
 const symlinkLimit = 40
 
 // resolveDirPath resolves dir component by component, the way the filesystem
@@ -345,17 +347,15 @@ const symlinkLimit = 40
 // reference after a symlink refers to the target's parent, not the
 // symlink's lexical parent.
 func resolveDirPath(dir string) (string, error) {
-	return resolveDir(dir, 0)
+	budget := symlinkLimit
+	return resolveDir(dir, &budget)
 }
 
 // resolveDir implements resolveDirPath. Symlink targets are resolved through
 // this same walk rather than the standard library walker, which reduces
 // parent references without enforcing the search permissions the kernel
-// would check. depth bounds nested symlink resolution.
-func resolveDir(dir string, depth int) (string, error) {
-	if depth > symlinkLimit {
-		return "", fmt.Errorf("resolve %s: too many levels of symbolic links", dir)
-	}
+// would check. budget is the remaining number of symlink expansions.
+func resolveDir(dir string, budget *int) (string, error) {
 	parts := strings.Split(filepath.ToSlash(dir), "/")
 	var cur []string
 	if filepath.IsAbs(dir) {
@@ -397,6 +397,10 @@ func resolveDir(dir string, depth int) (string, error) {
 				return "", err
 			}
 			if fi.Mode()&os.ModeSymlink != 0 {
+				*budget--
+				if *budget < 0 {
+					return "", fmt.Errorf("resolve %s: too many levels of symbolic links", full)
+				}
 				target, err := os.Readlink(full)
 				if err != nil {
 					return "", err
@@ -407,7 +411,7 @@ func resolveDir(dir string, depth int) (string, error) {
 					parent := "/" + strings.Join(cur[:len(cur)-1], "/")
 					target = parent + "/" + target
 				}
-				resolved, err := resolveDir(target, depth+1)
+				resolved, err := resolveDir(target, budget)
 				if err != nil {
 					return "", err
 				}

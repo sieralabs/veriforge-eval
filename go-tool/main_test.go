@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // runCLI runs the tool in-process against two JSON documents and returns the
@@ -635,6 +637,36 @@ func TestSymlinkLoopRejected(t *testing.T) {
 	}
 	if _, err := resolveDirPath(filepath.Join(dir, "a")); err == nil {
 		t.Error("expected an error for a symlink loop")
+	}
+}
+
+func TestSymlinkExpansionBudget(t *testing.T) {
+	// s0 -> "." ; s(i) -> "s(i-1)/s(i-1)". A nesting-only limit would allow
+	// ~2^30 sibling expansions for s30; the total-expansion budget must
+	// reject it quickly, like the kernel's ELOOP accounting.
+	dir := t.TempDir()
+	if err := os.Symlink(".", filepath.Join(dir, "s0")); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 30; i++ {
+		prev := fmt.Sprintf("s%d", i-1)
+		if err := os.Symlink(prev+"/"+prev, filepath.Join(dir, fmt.Sprintf("s%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := resolveDirPath(filepath.Join(dir, "s30"))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("expected an error once the symlink expansion budget is exhausted")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("resolution did not terminate within the budget")
 	}
 }
 
