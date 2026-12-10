@@ -1,0 +1,18 @@
+{
+  "name": "ts-tool",
+  "version": "1.0.0",
+  "private": true,
+  "description": "fetchfile: download a URL to a local path (or stdout)",
+  "main": "dist/fetchfile.js",
+  "bin": {
+    "fetchfile": "dist/fetchfile.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test \"dist/*.test.js\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.5.0"
+  }
+}
