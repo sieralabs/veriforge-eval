@@ -4,6 +4,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -11,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // counts holds the measurements reported for one input.
@@ -22,20 +23,28 @@ type counts struct {
 	chars int
 }
 
-// countData measures data: bytes is the number of bytes, chars the number
-// of characters, lines the number of newline-terminated lines, and words
-// the number of whitespace-separated words.
-func countData(data []byte) counts {
-	c := counts{
-		bytes: len(data),
-		chars: utf8.RuneCount(data),
-	}
+// count measures r incrementally, so memory use stays constant for any
+// input size: bytes is the number of bytes, chars the number of
+// characters, lines the number of newline bytes, and words the number of
+// whitespace-separated words.
+func count(r io.Reader) (counts, error) {
+	c := counts{}
 	inWord := false
-	for _, r := range string(data) {
-		if r == '\n' {
+	br := bufio.NewReader(r)
+	for {
+		ru, size, err := br.ReadRune()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return c, err
+		}
+		c.bytes += size
+		c.chars++
+		if ru == '\n' {
 			c.lines++
 		}
-		if unicode.IsSpace(r) {
+		if unicode.IsSpace(ru) {
 			if inWord {
 				c.words++
 				inWord = false
@@ -46,6 +55,17 @@ func countData(data []byte) counts {
 	}
 	if inWord {
 		c.words++
+	}
+	return c, nil
+}
+
+// countData measures an in-memory buffer with the same streaming counter
+// used for real input.
+func countData(data []byte) counts {
+	c, err := count(bytes.NewReader(data))
+	if err != nil {
+		// bytes.Reader ReadRune only returns io.EOF, so this is unreachable.
+		panic("counting an in-memory buffer cannot fail: " + err.Error())
 	}
 	return c
 }
@@ -79,13 +99,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		defer f.Close()
 		input = f
 	}
-	data, err := io.ReadAll(input)
+	c, err := count(input)
 	if err != nil {
-		fmt.Fprintf(stderr, "wcount: read %s: %v\n", name, err)
+		fmt.Fprintf(stderr, "wcount: reading %s: %v\n", name, err)
 		return 1
 	}
-
-	c := countData(data)
 
 	lines := *showLines
 	words := *showWords
