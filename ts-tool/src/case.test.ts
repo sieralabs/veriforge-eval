@@ -31,6 +31,11 @@ describe("splitWords", () => {
       "release",
       "notes",
     ]);
+    assert.deepEqual(splitWords("V2 release notes"), [
+      "v2",
+      "release",
+      "notes",
+    ]);
   });
 
   it("returns an empty array when there are no words", () => {

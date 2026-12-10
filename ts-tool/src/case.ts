@@ -7,9 +7,9 @@ export const CASE_NAMES: readonly CaseName[] = [
   "pascal",
 ] as const;
 
-// Matches runs of ASCII letters/digits: acronym runs ("HTTP"), capitalized
-// words ("World"), and lowercase runs ("hello").
-const WORD_PATTERN = /[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+/g;
+// Matches runs of ASCII letters/digits: acronym runs ("HTTP", "V2"),
+// capitalized words ("World"), and lowercase runs ("hello").
+const WORD_PATTERN = /[A-Z]+[0-9]*(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+/g;
 
 /**
  * Splits text into lowercase words using ASCII word boundaries. Handles
