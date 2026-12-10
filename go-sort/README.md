@@ -1,0 +1,81 @@
+# linesort
+
+A small command-line tool that reads a text file, sorts its lines, and
+removes duplicates. The result is printed to standard output or written
+to a file.
+
+## Usage
+
+```sh
+cd go-sort
+go run . --input <path> [--output <path>] [--count] [--reverse]
+```
+
+Or, after building:
+
+```sh
+go build -o linesort .
+./linesort --input <path> [--output <path>] [--count] [--reverse]
+```
+
+## Flags
+
+- `--input <path>` — path of the input file. Required.
+- `--output <path>` — path of the output file. Optional; when omitted,
+  the result is printed to standard output.
+- `--count` — prefix each line with the number of times it occurred in
+  the input, as `<count> <line>`.
+- `--reverse` — sort in descending order instead of ascending.
+
+## Behavior
+
+Lines are compared as raw strings and sorted in ascending order (or
+descending with `--reverse`). Duplicates are removed after sorting, so
+the output contains each distinct input line exactly once. When
+`--count` is given, each output line is prefixed with its occurrence
+count instead of the duplicates being dropped silently.
+
+A trailing newline in the input does not produce a final empty line, but
+empty lines inside the input are kept and sorted like any other line.
+The output always ends with a single newline per line.
+
+## Exit codes
+
+- `0` — success.
+- `1` — the output file could not be written.
+- `2` — invalid command line (unknown flag, or `--input` missing).
+
+## Examples
+
+Sort a file and remove duplicate lines:
+
+```sh
+$ go run . --input fruit.txt
+apple
+banana
+cherry
+```
+
+Reverse order, written to a file:
+
+```sh
+$ go run . --input fruit.txt --reverse --output sorted.txt
+```
+
+Include duplicate counts:
+
+```sh
+$ go run . --input fruit.txt --count
+1 apple
+2 banana
+1 cherry
+```
+
+## Development
+
+```sh
+cd go-sort
+gofmt -l .
+go vet ./...
+go test ./...
+```
