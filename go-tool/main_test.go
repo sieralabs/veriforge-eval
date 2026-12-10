@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,6 +261,27 @@ func TestStdoutOutputWithDashNamedInput(t *testing.T) {
 	}
 	if want := `{"a":1,"b":2}`; strings.TrimSpace(out.String()) != want {
 		t.Errorf("merged = %s, want %s", strings.TrimSpace(out.String()), want)
+	}
+}
+
+// errWriter fails every write.
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestReportWriteErrorExitsOne(t *testing.T) {
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	rightPath := filepath.Join(dir, "right.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightPath, []byte(`{"a": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code := run([]string{"--left", leftPath, "--right", rightPath, "--output", "-", "--report"}, &strings.Builder{}, errWriter{})
+	if code != exitError {
+		t.Errorf("exit code = %d, want %d when the report cannot be written", code, exitError)
 	}
 }
 

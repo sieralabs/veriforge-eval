@@ -190,13 +190,18 @@ func loadJSON(name string) (any, error) {
 }
 
 // writeReport prints the collected conflicts to w.
-func writeReport(w io.Writer, rep *report) {
-	fmt.Fprintf(w, "conflicts: %d\n", rep.len())
+func writeReport(w io.Writer, rep *report) error {
+	if _, err := fmt.Fprintf(w, "conflicts: %d\n", rep.len()); err != nil {
+		return err
+	}
 	for _, c := range rep.entries {
 		left, _ := json.Marshal(c.Left)
 		right, _ := json.Marshal(c.Right)
-		fmt.Fprintf(w, "  %s: left=%s right=%s\n", c.Path, left, right)
+		if _, err := fmt.Fprintf(w, "  %s: left=%s right=%s\n", c.Path, left, right); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // writeOutput writes the merged document to dest, or to stdout when dest is
@@ -320,7 +325,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *showReport {
-		writeReport(stderr, rep)
+		if err := writeReport(stderr, rep); err != nil {
+			fmt.Fprintf(stderr, "write conflict report: %v\n", err)
+			return exitError
+		}
 	}
 	return exitOK
 }
