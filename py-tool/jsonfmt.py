@@ -4,6 +4,11 @@ Reads JSON from a file (or stdin when no file is given), validates it by
 parsing, and prints the document back out pretty-printed. The output can
 also be written to a file with ``--output``.
 
+Numbers are parsed with decimal arithmetic and re-emitted with their
+exact value, so reformatting a document never changes a numeric value.
+The non-standard constants ``NaN``, ``Infinity`` and ``-Infinity`` are
+rejected as invalid JSON.
+
 Exit codes:
     0  the input was valid JSON and was formatted
     1  the input was not valid JSON
@@ -14,6 +19,7 @@ Usage:
 """
 
 import argparse
+import decimal
 import json
 import sys
 
@@ -61,15 +67,80 @@ def read_input(path):
         raise SystemExit(2) from None
 
 
+def _reject_constant(name):
+    raise ValueError("non-standard JSON constant '%s'" % name)
+
+
+def parse_json(text):
+    """Parse JSON text, keeping numeric values exact.
+
+    Raises ValueError (including json.JSONDecodeError) for invalid input.
+    """
+    return json.loads(
+        text,
+        parse_float=decimal.Decimal,
+        parse_constant=_reject_constant,
+    )
+
+
+def _encode(value, indent, sort_keys, depth):
+    """Serialize a parsed JSON value, preserving exact numeric values."""
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, decimal.Decimal):
+        if not value.is_finite():
+            raise ValueError("cannot serialize non-finite number %s" % value)
+        return str(value)
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("cannot serialize non-finite number %r" % value)
+        return json.dumps(value)
+    pad = " " * (indent * (depth + 1))
+    close_pad = " " * (indent * depth)
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        items = (
+            pad + _encode(item, indent, sort_keys, depth + 1)
+            for item in value
+        )
+        return "[\n" + ",\n".join(items) + "\n" + close_pad + "]"
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        keys = sorted(value) if sort_keys else list(value)
+        if not all(isinstance(key, str) for key in keys):
+            raise TypeError("object keys must be strings")
+        items = (
+            pad + json.dumps(key) + ": "
+            + _encode(value[key], indent, sort_keys, depth + 1)
+            for key in keys
+        )
+        return "{\n" + ",\n".join(items) + "\n" + close_pad + "}"
+    raise TypeError("cannot serialize %s" % type(value).__name__)
+
+
 def format_json(data, indent=2, sort_keys=False):
     """Serialize parsed JSON data into the pretty-printed output text."""
-    return json.dumps(data, indent=indent, sort_keys=sort_keys)
+    return _encode(data, indent, sort_keys, 0)
 
 
 def main(argv=None):
     args = parse_args(argv)
     text = read_input(args.file)
-    data = json.loads(text)
+    try:
+        data = parse_json(text)
+    except ValueError as exc:
+        print("jsonfmt: invalid JSON: %s" % exc, file=sys.stderr)
+        raise SystemExit(1) from None
     pretty = format_json(data, indent=args.indent, sort_keys=args.sort_keys)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:

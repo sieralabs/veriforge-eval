@@ -11,6 +11,16 @@ import jsonfmt
 PY_TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+def run_cli(args=(), input_text=None):
+    return subprocess.run(
+        [sys.executable, "-m", "jsonfmt", *args],
+        cwd=PY_TOOL_DIR,
+        input=input_text,
+        capture_output=True,
+        text=True,
+    )
+
+
 class FormatTests(unittest.TestCase):
     """Unit tests for the formatting logic."""
 
@@ -49,17 +59,8 @@ class FormatTests(unittest.TestCase):
 class CliTests(unittest.TestCase):
     """End-to-end tests that run the CLI as a subprocess."""
 
-    def run_cli(self, args=(), input_text=None):
-        return subprocess.run(
-            [sys.executable, "-m", "jsonfmt", *args],
-            cwd=PY_TOOL_DIR,
-            input=input_text,
-            capture_output=True,
-            text=True,
-        )
-
     def test_reads_stdin_and_prints_pretty_json(self):
-        proc = self.run_cli(input_text='{"a": 1}')
+        proc = run_cli(input_text='{"a": 1}')
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, '{\n  "a": 1\n}\n')
 
@@ -68,28 +69,55 @@ class CliTests(unittest.TestCase):
             path = os.path.join(tmp, "in.json")
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write('{"b": 2, "a": 1}')
-            proc = self.run_cli([path, "--sort-keys"])
+            proc = run_cli([path, "--sort-keys"])
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, '{\n  "a": 1,\n  "b": 2\n}\n')
 
-    def test_invalid_json_exits_nonzero(self):
-        proc = self.run_cli(input_text='{"a": ')
+    def test_invalid_json_exits_one_with_clean_error(self):
+        proc = run_cli(input_text='{"a": ')
         self.assertEqual(proc.returncode, 1)
+        self.assertIn("jsonfmt: invalid JSON:", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
 
     def test_unreadable_file_exits_two(self):
-        proc = self.run_cli(["/nonexistent/path/in.json"])
+        proc = run_cli(["/nonexistent/path/in.json"])
         self.assertEqual(proc.returncode, 2)
         self.assertIn("cannot read", proc.stderr)
 
     def test_output_flag_writes_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_path = os.path.join(tmp, "out.json")
-            proc = self.run_cli(["--output", out_path], input_text='{"a": [1, 2]}')
+            proc = run_cli(["--output", out_path], input_text='{"a": [1, 2]}')
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stdout, "")
             with open(out_path, "r", encoding="utf-8") as fh:
                 written = fh.read()
         self.assertEqual(written, '{\n  "a": [\n    1,\n    2\n  ]\n}\n')
+
+
+class ValidationTests(unittest.TestCase):
+    """Tests for the strict-JSON validation rules."""
+
+    def test_rejects_non_standard_constants(self):
+        for text in ("NaN", '{"a": Infinity}', "[-Infinity]"):
+            with self.assertRaises(ValueError):
+                jsonfmt.parse_json(text)
+
+    def test_cli_rejects_nan_with_exit_one(self):
+        proc = run_cli(input_text='{"a": NaN}')
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("jsonfmt: invalid JSON:", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_preserves_large_fractional_number(self):
+        proc = run_cli(input_text='{"n": 9007199254740993.0}')
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("9007199254740993.0", proc.stdout)
+
+    def test_preserves_huge_exponent(self):
+        proc = run_cli(input_text="1e400")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, "1E+400\n")
 
 
 if __name__ == "__main__":
