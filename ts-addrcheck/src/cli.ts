@@ -36,13 +36,19 @@ function* readRecords(fd: number): Generator<string> {
       yield line;
       nl = pending.indexOf(0x0a);
     }
-    if (pending.length > MAX_RECORD_BYTES) {
+    // A pending CR belongs to the eventual terminator, not the
+    // payload, so it does not count toward the record limit either.
+    let pendingLen = pending.length;
+    if (pendingLen > 0 && pending[pendingLen - 1] === 0x0d) pendingLen -= 1;
+    if (pendingLen > MAX_RECORD_BYTES) {
       throw new RecordLimitError(
         `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
       );
     }
   }
-  if (pending.length > MAX_RECORD_BYTES) {
+  let tailLen = pending.length;
+  if (tailLen > 0 && pending[tailLen - 1] === 0x0d) tailLen -= 1;
+  if (tailLen > MAX_RECORD_BYTES) {
     throw new RecordLimitError(
       `a single record exceeds the ${MAX_RECORD_BYTES}-byte limit`
     );

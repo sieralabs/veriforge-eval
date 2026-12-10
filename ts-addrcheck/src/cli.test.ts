@@ -93,6 +93,9 @@ test("an oversized record fails with a controlled error, not exhaustion", () => 
   const edge = "x".repeat(65536) + "\r\n";
   const edgeOk = runCli([], edge);
   assert.equal(edgeOk.status, 0);
+  // ... including a CR that is still pending at end of input.
+  const edgeCr = runCli([], "x".repeat(65536) + "\r");
+  assert.equal(edgeCr.status, 0);
   // A large batch of normal records still streams through fine.
   const big = "user@example.com\n".repeat(20000);
   const ok = runCli([], big);
