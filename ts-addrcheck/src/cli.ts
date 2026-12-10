@@ -108,9 +108,11 @@ export function run(argv: string[]): number {
     process.stderr.write(`addrcheck: cannot read input: ${(e as Error).message}\n`);
     return 1;
   }
-  // One verdict per input line. Drop only the element after the final
-  // line terminator so blank records at the boundaries are preserved.
-  const lines = raw.split("\n");
+  // One verdict per input line. Split on LF or CRLF so Windows-style
+  // terminators do not leave a stray carriage return in the record,
+  // and drop only the element after the final terminator so blank
+  // records at the boundaries are preserved.
+  const lines = raw.split(/\r?\n/);
   if (lines[lines.length - 1] === "") lines.pop();
   for (const line of lines) {
     const r = checkAddress(line, opts.format, opts.normalize);

@@ -27,34 +27,47 @@ const ATEXT_RE = /^[\p{L}\p{N}\p{M}!#$%&'*+/=?^_`{|}~-]+$/u;
 // stripping tabs and newlines).
 const CONTROL_OR_SPACE_RE = /[\x00-\x1F\x7F ]/;
 
+// Length limits in RFC 5321 are measured in UTF-8 octets, not in
+// UTF-16 code units: "é" is one code unit but two octets.
+function octets(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
 // A dot-atom: one or more nonempty atoms separated by single dots.
 function isDotAtom(s: string): boolean {
   if (s === "") return false;
   return s.split(".").every((atom) => ATEXT_RE.test(atom));
 }
 
+// An ASCII punycode label, e.g. xn--p1ai, the encoded form of the
+// internationalized TLD .рф.
+const PUNYCODE_LABEL_RE = /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+
 // A domain: two or more dot-separated labels, each starting and ending
-// with a letter or digit, with a final alphabetic label of at least two
-// characters (Unicode letters allowed).
+// with a letter or digit, with a final label of at least two Unicode
+// letters or a punycode label (the ASCII form of an internationalized
+// TLD must validate just like its decoded form).
 function isDomain(s: string): boolean {
-  if (s === "" || s.length > 253) return false;
+  if (s === "" || octets(s) > 253) return false;
   const labels = s.split(".");
   if (labels.length < 2) return false;
   return labels.every((label, i) => {
-    if (label === "" || label.length > 63) return false;
+    if (label === "" || octets(label) > 63) return false;
     if (!/^[\p{L}\p{N}]([\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u.test(label)) return false;
-    if (i === labels.length - 1 && !/^\p{L}[\p{L}\p{M}]+$/u.test(label)) return false;
+    if (i === labels.length - 1) {
+      if (!/^\p{L}[\p{L}\p{M}]+$/u.test(label) && !PUNYCODE_LABEL_RE.test(label)) return false;
+    }
     return true;
   });
 }
 
 export function isEmail(addr: string): boolean {
-  if (addr.length > 254 || CONTROL_OR_SPACE_RE.test(addr)) return false;
+  if (octets(addr) > 254 || CONTROL_OR_SPACE_RE.test(addr)) return false;
   const at = addr.lastIndexOf("@");
   if (at <= 0 || at !== addr.indexOf("@")) return false;
   const local = addr.slice(0, at);
   const domain = addr.slice(at + 1);
-  if (local.length > 64) return false;
+  if (octets(local) > 64) return false;
   return isDotAtom(local) && isDomain(domain);
 }
 
@@ -74,12 +87,16 @@ export function isUrl(addr: string): boolean {
   if (!m) return false;
   const scheme = m[1].toLowerCase();
   const rest = m[2];
-  if (OPAQUE_SCHEMES.has(scheme)) {
-    return rest !== "" && !CONTROL_OR_SPACE_RE.test(rest);
+  if (rest !== "" && !OPAQUE_SCHEMES.has(scheme) && !HIERARCHICAL_SCHEMES.has(scheme)) {
+    return false;
   }
-  if (!HIERARCHICAL_SCHEMES.has(scheme)) return false;
+  if (rest === "") return false;
+  // Both opaque (mailto:) and hierarchical forms must parse: the
+  // WHATWG parser rejects, among others, unterminated IPv6 literals
+  // and out-of-range ports in either form.
   try {
     const u = new URL(addr);
+    if (OPAQUE_SCHEMES.has(scheme)) return u.protocol === scheme + ":";
     return u.hostname !== "" && u.protocol === scheme + ":";
   } catch {
     return false;

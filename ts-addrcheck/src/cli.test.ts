@@ -73,6 +73,15 @@ test("dangerous schemes are rejected, protocol-relative urls validated", () => {
   ]);
 });
 
+test("crlf input lines do not leave a carriage return in the output", () => {
+  const r = runCli([], "user@example.com\r\nhttps://example.com\r\n");
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.stdout,
+    "user@example.com -> valid email\nhttps://example.com -> valid url\n"
+  );
+});
+
 test("--normalize prints the normalized form alongside the verdict", () => {
   const r = runCli(["--normalize"], "User.Name@Example.COM");
   assert.equal(r.status, 0);

@@ -45,6 +45,21 @@ test("invalid emails fail", () => {
   }
 });
 
+test("email length limits are measured in UTF-8 octets", () => {
+  // 33 "é" characters are 33 UTF-16 units but 66 UTF-8 octets, over
+  // the 64-octet local-part limit of RFC 5321.
+  assert.equal(isEmail("é".repeat(33) + "@example.com"), false);
+  assert.equal(isEmail("é".repeat(32) + "@example.com"), true);
+  // Domain labels are limited to 63 octets.
+  assert.equal(isEmail("user@" + "é".repeat(32) + ".com"), false);
+});
+
+test("punycode domains validate like their decoded forms", () => {
+  assert.equal(isEmail("user@пример.рф"), true);
+  assert.equal(isEmail("user@xn--e1afmkfd.xn--p1ai"), true);
+  assert.equal(checkAddress("user@xn--e1afmkfd.xn--p1ai").verdict, "valid email");
+});
+
 test("empty and blank lines get a clean verdict instead of throwing", () => {
   for (const blank of ["", " ", "\t"]) {
     assert.equal(checkAddress(blank, "auto").verdict, "invalid (empty)", JSON.stringify(blank));
@@ -91,6 +106,8 @@ test("invalid urls fail, including disallowed schemes", () => {
     "tel:+15551234567",
     "//ex ample.com/x",
     "mailto:",
+    "mailto://[::1",
+    "mailto://example.com:99999",
   ];
   for (const addr of invalid) {
     assert.equal(isUrl(addr), false, addr);
@@ -128,9 +145,10 @@ test("normalized addresses stay valid: unicode lowercasing round-trips", () => {
 });
 
 test("normalized forms that would exceed the length limits are omitted", () => {
-  // 34 İ characters fit the 64-character local part, but their
-  // lowercased form has 68 characters and is no longer a valid email.
-  const addr = "İ".repeat(34) + "@example.com";
+  // 30 İ characters fit the 64-octet local part, but their
+  // lowercased form (i + combining dot each) needs 90 octets and is
+  // no longer a valid email.
+  const addr = "İ".repeat(30) + "@example.com";
   assert.equal(isEmail(addr), true);
   const r = checkAddress(addr, "auto", true);
   assert.equal(r.verdict, "valid email");

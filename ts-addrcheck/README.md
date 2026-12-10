@@ -40,7 +40,9 @@ base and enforce its scheme policy there. URLs are parsed with the
 WHATWG URL parser, so internationalized hosts (`https://münchen.de/`),
 IPv6 hosts (`https://[::1]/`), and ports are handled correctly. Email
 validation accepts Unicode letters in local parts and domains
-(`café@example.com`).
+(`café@example.com`). Length limits (RFC 5321) are measured in UTF-8
+octets, and punycode domains (`user@xn--e1afmkfd.xn--p1ai`) validate
+like their decoded forms.
 
 ## Flags
 
