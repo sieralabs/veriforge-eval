@@ -35,7 +35,7 @@ python3 csvhtml.py --input links.csv --linkify
 
 Cell values and the page title are HTML-escaped before insertion, so CSV content that looks like markup is displayed as literal text instead of being executed by the browser. Malformed CSV (for example, an unterminated quoted field) is rejected with exit code `1` instead of being silently accepted.
 
-Output files written with `--output` are created private (mode `0600`) and replace their destination atomically, so a failed write never truncates the previous file. This guarantee assumes a trusted output directory: if other principals can rename or replace entries there, they can substitute what is published. Broader access is deliberate: run `chmod` on the published file if others need to read it, and serialize concurrent runs (or use unique output names) when sharing a path.
+Output files written with `--output` are created private (mode `0600`) and replace their destination atomically, so a failed write never truncates the previous file. The owner-only guarantee applies on Unix; on Windows the file's access is governed by inherited directory ACLs, so write sensitive data only into a directory with an appropriately restricted ACL. The atomic replacement also assumes a trusted output directory: if other principals can rename or replace entries there, they can substitute what is published. Broader access is deliberate: run `chmod` on the published file if others need to read it, and serialize concurrent runs (or use unique output names) when sharing a path.
 
 ## Exit codes
 
@@ -86,7 +86,7 @@ Output (abbreviated):
 
 ## Tests
 
-The test suite uses [pytest](https://docs.pytest.org/):
+The test suite uses [pytest](https://docs.pytest.org/). From the repository root:
 
 ```sh
 python3 -m pytest py-csvhtml -v
