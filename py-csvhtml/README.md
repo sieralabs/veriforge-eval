@@ -31,7 +31,9 @@ python3 csvhtml.py --input links.csv --linkify
 | `--input <path>` | yes | CSV file to read. |
 | `--output <path>` | no | Write the HTML page to this path. Defaults to stdout. |
 | `--title <text>` | no | Title for the page (used for `<title>` and the `<h1>` heading). Defaults to `CSV table`. |
-| `--linkify` | no | Render cells that look like URLs (e.g. `https://example.com`) as clickable `<a>` links. |
+| `--linkify` | no | Render cells containing `http://` or `https://` URLs as clickable `<a>` links. Other schemes (`javascript:`, `data:`, protocol-relative `//...`) are left as plain text. |
+
+Cell values and the page title are HTML-escaped before insertion, so CSV content that looks like markup is displayed as literal text instead of being executed by the browser. Malformed CSV (for example, an unterminated quoted field) is rejected with exit code `1` instead of being silently accepted.
 
 ## Exit codes
 

@@ -19,12 +19,15 @@ Usage:
 
 import argparse
 import csv
+import html
+import os
 import re
 import sys
 
-# A scheme prefix such as "https:" / "mailto:", or a protocol-relative
-# URL such as "//example.com/x".
-URL_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.\-]*:|//)\S*$")
+# Only http(s) URLs are linkified: an explicit scheme allowlist so cells
+# like "javascript:alert(1)" or "data:text/html,..." are never turned
+# into links.
+URL_RE = re.compile(r"^https?://\S+$", re.IGNORECASE)
 
 DEFAULT_TITLE = "CSV table"
 
@@ -79,19 +82,22 @@ def parse_args(argv=None):
 def read_rows(path):
     """Read the CSV file and return its rows as a list of lists."""
     with open(path, newline="", encoding="utf-8") as handle:
-        return [row for row in csv.reader(handle)]
+        # strict=True rejects malformed input such as an unterminated
+        # quoted field instead of silently accepting a partial row.
+        return [row for row in csv.reader(handle, strict=True)]
 
 
 def is_url(value):
-    """Return True when the cell value looks like a URL."""
+    """Return True when the cell value is an http(s) URL."""
     return bool(URL_RE.match(value))
 
 
 def render_cell(value, linkify):
-    """Render one cell value as HTML."""
+    """Render one cell value as escaped HTML text."""
+    escaped = html.escape(value, quote=True)
     if linkify and is_url(value):
-        return '<a href="{}">{}</a>'.format(value, value)
-    return value
+        return '<a href="{}">{}</a>'.format(escaped, escaped)
+    return escaped
 
 
 def render_table(rows, linkify=False):
@@ -113,7 +119,23 @@ def render_table(rows, linkify=False):
 
 def build_page(title, table_html):
     """Wrap the rendered table in a standalone HTML page."""
-    return PAGE_TEMPLATE.format(title=title, table=table_html)
+    return PAGE_TEMPLATE.format(
+        title=html.escape(title, quote=True), table=table_html
+    )
+
+
+def write_stdout(page):
+    """Write the page to stdout and abort with exit code 2 on failure."""
+    try:
+        sys.stdout.write(page)
+        sys.stdout.flush()
+    except OSError as exc:
+        print("csvhtml: cannot write to stdout: {}".format(exc), file=sys.stderr)
+        sys.stderr.flush()
+        # Exit hard: interpreter shutdown would retry the failed flush
+        # and override the file-error exit status (Python exits 120 when
+        # flushing standard streams fails during cleanup).
+        os._exit(2)
 
 
 def convert(args):
@@ -130,7 +152,7 @@ def convert(args):
     page = build_page(args.title, render_table(rows, linkify=args.linkify))
 
     if args.output is None:
-        sys.stdout.write(page)
+        write_stdout(page)
         return 0
     try:
         with open(args.output, "w", encoding="utf-8") as handle:

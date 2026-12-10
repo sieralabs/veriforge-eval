@@ -1,9 +1,13 @@
 """Tests for csvhtml: CSV-to-HTML table conversion."""
 
+import os
+import subprocess
+import sys
 import textwrap
 
 import pytest
 
+import csvhtml
 from csvhtml import build_page, convert, is_url, main, parse_args, render_table
 
 
@@ -99,10 +103,100 @@ def test_linkify_ignores_plain_cells(tmp_path, capsys):
 def test_is_url_detection():
     assert is_url("https://example.com")
     assert is_url("http://example.com/x")
-    assert is_url("ftp://files.example.com")
+    assert is_url("HTTP://EXAMPLE.COM")
+    assert not is_url("ftp://files.example.com")
+    assert not is_url("javascript:alert(1)")
+    assert not is_url("data:text/html,<h1>hi")
+    assert not is_url("//evil.com")
     assert not is_url("hello world")
     assert not is_url("see: the docs")
     assert not is_url("")
+
+
+def test_linkify_rejects_unsafe_schemes(tmp_path, capsys):
+    run(
+        tmp_path,
+        "Name,Link\n"
+        "A,javascript:alert(1)\n"
+        "B,//evil.com\n"
+        "C,data:text/html,x\n"
+        "D,https://example.com\n",
+        ["--linkify"],
+    )
+    page = capsys.readouterr().out
+    # Only the http(s) cell becomes a link; the rest stay escaped text.
+    assert '<a href="https://example.com">https://example.com</a>' in page
+    assert 'href="javascript:' not in page
+    assert 'href="//evil.com"' not in page
+    assert 'href="data:' not in page
+    assert "javascript:alert(1)" in page  # visible as escaped text
+
+
+def test_cells_are_html_escaped(tmp_path, capsys):
+    run(
+        tmp_path,
+        'Name,Note\nAlice,<script>alert(1)</script>\nBob,<img src=x onerror=alert(1)>\n',
+    )
+    page = capsys.readouterr().out
+    assert "<script>" not in page
+    assert "<img src=x" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+    assert "&lt;img src=x onerror=alert(1)&gt;" in page
+
+
+def test_ampersand_and_quote_cells_are_escaped(tmp_path, capsys):
+    run(tmp_path, 'Name,Note\nA,"R&D <tag>"\n')
+    page = capsys.readouterr().out
+    assert "R&amp;D &lt;tag&gt;" in page
+
+
+def test_title_is_escaped(tmp_path, capsys):
+    run(tmp_path, "A,B\n1,2\n", ["--title", '<script>alert(1)</script>'])
+    page = capsys.readouterr().out
+    assert "<script>" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+
+
+def test_linkified_href_attribute_is_escaped(tmp_path, capsys):
+    run(
+        tmp_path,
+        'Name,Link\nA,"https://example.com/?q=1&amp=2"\n',
+        ["--linkify"],
+    )
+    page = capsys.readouterr().out
+    assert '<a href="https://example.com/?q=1&amp;amp=2">' in page
+
+
+def test_unterminated_quoted_field_exits_1(tmp_path, capsys):
+    path = tmp_path / "bad.csv"
+    path.write_text('Name,Age\n"Alice,30\n', encoding="utf-8")
+    code = main(["--input", str(path)])
+    assert code == 1
+    assert "invalid CSV" in capsys.readouterr().err
+
+
+def test_stdout_write_failure_exits_2(tmp_path):
+    csv_path = write_csv(tmp_path, "A,B\n1,2\n")
+    module_dir = os.path.dirname(os.path.abspath(csvhtml.__file__))
+    script = (
+        "import sys\n"
+        "import csvhtml\n"
+        "class Boom:\n"
+        "    def write(self, s):\n"
+        "        raise OSError('no space left on device')\n"
+        "    def flush(self):\n"
+        "        raise OSError('no space left on device')\n"
+        "sys.stdout = Boom()\n"
+        "sys.exit(csvhtml.main(['--input', {!r}]))\n".format(csv_path)
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=module_dir,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2
+    assert "cannot write to stdout" in proc.stderr
 
 
 def test_output_flag_writes_file(tmp_path, capsys):
