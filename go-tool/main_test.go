@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// errReader always fails, to exercise read-error handling.
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("read failure") }
 
 func TestCountLines(t *testing.T) {
 	tests := []struct {
@@ -41,6 +47,8 @@ func TestCountWords(t *testing.T) {
 		{"two words", "hello world\n", 2},
 		{"repeated separators", "one  two\tthree\n", 3},
 		{"across lines", "a b\nc d\n", 4},
+		{"no trailing newline", "hello world", 2},
+		{"single word no newline", "hello", 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -80,6 +88,8 @@ func TestCountCharsASCII(t *testing.T) {
 		{"empty", "", 0},
 		{"word", "hello", 5},
 		{"spaces count", "a b\nc\n", 6},
+		{"utf-8 multibyte", "héllo", 5},
+		{"utf-8 with newline", "héllo\n", 6},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -168,3 +178,66 @@ func TestRunTooManyArgs(t *testing.T) {
 		t.Error("stderr is empty, want an error message")
 	}
 }
+
+func TestRunFileNotFound(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{filepath.Join(t.TempDir(), "does-not-exist.txt")}, strings.NewReader(""), &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("run on a missing file code = 0, want non-zero")
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "does-not-exist.txt") {
+		t.Errorf("stderr = %q, want it to name the missing file", stderr.String())
+	}
+}
+
+func TestRunEmptyFileSucceeds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.txt")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{path}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run on an empty file code = %d, want 0 (stderr: %q)", code, stderr.String())
+	}
+	if got, want := stdout.String(), "0 0 0 "+path+"\n"; got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+}
+
+func TestRunReadError(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run(nil, errReader{}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("run with a failing reader code = 0, want non-zero")
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if stderr.Len() == 0 {
+		t.Error("stderr is empty, want an error message")
+	}
+}
+
+func TestRunWriteError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input.txt")
+	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	code := run([]string{path}, strings.NewReader(""), errWriter{}, &stderr)
+	if code == 0 {
+		t.Fatal("run with a failing writer code = 0, want non-zero")
+	}
+	if stderr.Len() == 0 {
+		t.Error("stderr is empty, want an error message")
+	}
+}
+
+// errWriter always fails, to exercise output-error handling.
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write failure") }

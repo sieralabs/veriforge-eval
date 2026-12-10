@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // counts holds the measurements reported for one input.
@@ -27,7 +28,7 @@ type counts struct {
 func countData(data []byte) counts {
 	c := counts{
 		bytes: len(data),
-		chars: len(data),
+		chars: utf8.RuneCount(data),
 	}
 	inWord := false
 	for _, r := range string(data) {
@@ -42,6 +43,9 @@ func countData(data []byte) counts {
 			continue
 		}
 		inWord = true
+	}
+	if inWord {
+		c.words++
 	}
 	return c
 }
@@ -63,14 +67,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	var data []byte
+	var input io.Reader = stdin
+	name := "standard input"
 	if fs.NArg() == 1 {
-		if f, err := os.Open(fs.Arg(0)); err == nil {
-			defer f.Close()
-			data, _ = io.ReadAll(f)
+		name = fs.Arg(0)
+		f, err := os.Open(name)
+		if err != nil {
+			fmt.Fprintf(stderr, "wcount: %v\n", err)
+			return 1
 		}
-	} else {
-		data, _ = io.ReadAll(stdin)
+		defer f.Close()
+		input = f
+	}
+	data, err := io.ReadAll(input)
+	if err != nil {
+		fmt.Fprintf(stderr, "wcount: read %s: %v\n", name, err)
+		return 1
 	}
 
 	c := countData(data)
@@ -99,7 +111,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if fs.NArg() == 1 {
 		out = append(out, fs.Arg(0))
 	}
-	fmt.Fprintln(stdout, strings.Join(out, " "))
+	if _, err := fmt.Fprintln(stdout, strings.Join(out, " ")); err != nil {
+		fmt.Fprintf(stderr, "wcount: writing output: %v\n", err)
+		return 1
+	}
 	return 0
 }
 

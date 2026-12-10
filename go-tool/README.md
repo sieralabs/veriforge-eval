@@ -25,7 +25,8 @@ the output, also like `wc`. With no file argument, input is read from
 standard input.
 
 Words are separated by Unicode whitespace. Lines are counted by newline
-bytes, so a final line without a trailing newline still counts as a line.
+bytes, so a final line without a trailing newline does not add to the
+line count.
 
 The exit code is 0 on success. It is non-zero when the command line is
 invalid (unknown flag, too many file arguments).
@@ -50,7 +51,7 @@ Characters instead of bytes:
 
 ```sh
 $ printf 'héllo\n' | go run . -m
-5
+6
 ```
 
 Lines and bytes together:
