@@ -9,13 +9,16 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 )
 
 const (
@@ -43,26 +46,6 @@ func (r *report) add(path string, left, right any) {
 
 func (r *report) len() int { return len(r.entries) }
 
-// canonicalKey normalizes an object key before it is stored in the merged
-// document, so a property written as "ServerPort" in one file and
-// "serverport" in another still merges to a single entry. It lowercases
-// ASCII letters and keeps the characters that matter for lookups.
-func canonicalKey(key string) string {
-	buf := make([]byte, 0, len(key))
-	for i := 0; i < len(key); i++ {
-		c := key[i]
-		switch {
-		case c >= 'A' && c <= 'Z':
-			buf = append(buf, c+('a'-'A'))
-		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
-			buf = append(buf, c)
-		case c == '-', c == '_', c == '.':
-			buf = append(buf, c)
-		}
-	}
-	return string(buf)
-}
-
 // joinKey builds a dotted key path for the conflict report.
 func joinKey(path, key string) string {
 	if path == "" {
@@ -71,43 +54,34 @@ func joinKey(path, key string) string {
 	return path + "." + key
 }
 
-// mergeDepth caps how many levels the merge descends before falling back to
-// wholesale replacement. Input files are untrusted, so pathological nesting
-// must not make the merge walk unbounded structures.
-const mergeDepth = 1
-
 // mergeValues merges a left and right value found under the same key path.
 // Objects merge recursively, arrays are replaced by the right side, and for
 // any other difference the right side wins and a conflict is recorded.
-func mergeValues(path string, left, right any, rep *report, depth int) any {
+// Decoded JSON documents are acyclic, so the recursion always terminates.
+func mergeValues(path string, left, right any, rep *report) any {
 	leftObj, leftIsObj := left.(map[string]any)
 	rightObj, rightIsObj := right.(map[string]any)
 	if leftIsObj && rightIsObj {
-		if depth >= mergeDepth {
-			// Too deep to merge: the right side wins outright.
-			return rightObj
-		}
 		out := make(map[string]any, len(leftObj)+len(rightObj))
 		for k, v := range leftObj {
-			out[canonicalKey(k)] = v
+			out[k] = v
 		}
 		for k, v := range rightObj {
-			ck := canonicalKey(k)
-			if lv, ok := out[ck]; ok {
-				out[ck] = mergeValues(joinKey(path, ck), lv, v, rep, depth+1)
+			if lv, ok := out[k]; ok {
+				out[k] = mergeValues(joinKey(path, k), lv, v, rep)
 			} else {
-				out[ck] = v
+				out[k] = v
 			}
 		}
 		return out
 	}
 
-	// Arrays are replaced wholesale by the right side; same-value scalars
-	// are not a conflict.
+	// Arrays are replaced wholesale by the right side; equal values are not
+	// a conflict.
 	if _, rightIsArr := right.([]any); rightIsArr {
 		return right
 	}
-	if reflect.DeepEqual(left, right) {
+	if valueEqual(left, right) {
 		return right
 	}
 
@@ -117,7 +91,77 @@ func mergeValues(path string, left, right any, rep *report, depth int) any {
 
 // mergeDocs merges two parsed top-level JSON documents.
 func mergeDocs(left, right any, rep *report) any {
-	return mergeValues("", left, right, rep, 0)
+	return mergeValues("", left, right, rep)
+}
+
+// valueEqual reports whether two decoded values are equal. Integers and
+// floats decoded from equivalent forms such as 1 and 1.0 compare numerically.
+func valueEqual(a, b any) bool {
+	af, aNum := asFloat(a)
+	bf, bNum := asFloat(b)
+	if aNum && bNum {
+		return af == bf
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// asFloat returns the numeric value of v when it is a decoded number.
+func asFloat(v any) (float64, bool) {
+	switch t := v.(type) {
+	case int64:
+		return float64(t), true
+	case float64:
+		return t, true
+	case json.Number:
+		f, err := t.Float64()
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// normalizeNumbers converts decoded json.Number values to int64 when the
+// value is an exact integer and to float64 otherwise, so large integers keep
+// their exact value through the merge and the merged output.
+func normalizeNumbers(v any) any {
+	switch t := v.(type) {
+	case json.Number:
+		if i, err := strconv.ParseInt(t.String(), 10, 64); err == nil {
+			return i
+		}
+		if f, err := t.Float64(); err == nil {
+			return f
+		}
+		return t
+	case map[string]any:
+		for k, e := range t {
+			t[k] = normalizeNumbers(e)
+		}
+		return t
+	case []any:
+		for i, e := range t {
+			t[i] = normalizeNumbers(e)
+		}
+		return t
+	}
+	return v
+}
+
+// parseJSON decodes one JSON document, rejecting trailing data, and returns
+// it with numbers in a lossless representation.
+func parseJSON(name string, data []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, fmt.Errorf("parse %s: trailing data after top-level value", name)
+		}
+		return nil, fmt.Errorf("parse %s: trailing data after top-level value: %w", name, err)
+	}
+	return normalizeNumbers(doc), nil
 }
 
 // loadJSON reads and parses one input document.
@@ -126,11 +170,7 @@ func loadJSON(name string) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", name, err)
 	}
-	var doc any
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", name, err)
-	}
-	return doc, nil
+	return parseJSON(name, data)
 }
 
 // writeReport prints the collected conflicts to w.
@@ -143,22 +183,49 @@ func writeReport(w io.Writer, rep *report) {
 	}
 }
 
-// writeOutput writes the merged document to dest, or to stdout when dest
-// is "-".
+// writeOutput writes the merged document to dest, or to stdout when dest is
+// "-". The document is staged in a temporary file next to dest and renamed
+// into place, so an interrupted write never truncates a previously good
+// output. New files are created with owner-only permissions.
 func writeOutput(dest string, data []byte, stdout io.Writer) error {
 	if dest == "-" {
 		_, err := stdout.Write(data)
 		return err
 	}
-	f, err := os.Create(dest)
+
+	tmp, err := os.CreateTemp(filepath.Dir(dest), filepath.Base(dest)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if _, err := f.Write(data); err != nil {
+	tmpName := tmp.Name()
+	defer func() {
+		tmp.Close()
+		os.Remove(tmpName)
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
 		return err
 	}
-	return f.Close()
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, dest); err != nil {
+		return err
+	}
+	return nil
+}
+
+// samePath reports whether two file paths refer to the same location.
+func samePath(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return absA == absB
 }
 
 // run parses args, performs the merge, and returns the process exit code.
@@ -182,6 +249,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "unexpected argument: %s\n", fs.Arg(0))
+		return exitUsage
+	}
+	// Writing the merge result over an input would destroy the original
+	// document, so refuse instead of losing it.
+	if samePath(*output, *leftFile) || samePath(*output, *rightFile) {
+		fmt.Fprintln(stderr, "output path must differ from the input paths")
 		return exitUsage
 	}
 

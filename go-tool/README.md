@@ -8,8 +8,9 @@ A small Go CLI that deep-merges two JSON files.
 result to a file or to stdout:
 
 - **Deep merge**: objects are merged recursively, key by key. When both
-  sides have the same key and at least one side holds an object, the merge
-  descends into both objects and combines their keys.
+  sides have the same key and **both values are objects**, the merge descends
+  into both objects and combines their keys. If one value is an object and
+  the other is not, the right side wins and the conflict is recorded.
 - **Scalars**: when both sides have the same key with different scalar
   values, the **right side wins** and the conflict is recorded in the
   conflict report (key path, left value, right value).
@@ -75,9 +76,10 @@ $ jsonmerge --left left.json --right right.json --output -
 
 ## Development
 
-Standard library only; no external dependencies.
+Standard library only; no external dependencies. From the repository root:
 
 ```
+cd go-tool
 go build ./...
 go test ./...
 ```

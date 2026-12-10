@@ -74,13 +74,150 @@ func TestArraysReplacedWholesale(t *testing.T) {
 	}
 }
 
-func TestNestedObjectFromRightWins(t *testing.T) {
+func TestNestedObjectMergesBothSides(t *testing.T) {
 	code, out, _ := runCLI(t, `{"srv": {"port": 80}}`, `{"srv": {"tls": true}}`)
 	if code != exitOK {
 		t.Fatalf("exit code = %d, want %d", code, exitOK)
 	}
-	if !strings.Contains(strings.TrimSpace(out), `"srv":{"tls":true}`) {
-		t.Errorf("merged = %s, want right object under srv", out)
+	merged := strings.TrimSpace(out)
+	if !strings.Contains(merged, `"srv":{"port":80,"tls":true}`) {
+		t.Errorf("merged = %s, want both keys under srv", merged)
+	}
+}
+
+func TestDeepMergeKeepsLeftOnlyNestedKeys(t *testing.T) {
+	code, out, stderr := runCLI(t, `{"a": {"x": 1, "y": 2}}`, `{"a": {"y": 3}}`, "--report")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	if want := `{"a":{"x":1,"y":3}}`; strings.TrimSpace(out) != want {
+		t.Errorf("merged = %s, want %s", strings.TrimSpace(out), want)
+	}
+	if !strings.Contains(stderr, "a.y: left=2 right=3") {
+		t.Errorf("report missing nested conflict entry, got: %s", stderr)
+	}
+}
+
+func TestNonASCIIKeysPreserved(t *testing.T) {
+	code, out, stderr := runCLI(t, `{"caf\u00e9": 1, "r\u00e9sum\u00e9": true}`, `{"caf\u00e9": 2}`, "--report")
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	merged := strings.TrimSpace(out)
+	if !strings.Contains(merged, `"café":2`) {
+		t.Errorf("merged = %s, want key café preserved", merged)
+	}
+	if !strings.Contains(merged, `"résumé":true`) {
+		t.Errorf("merged = %s, want key résumé preserved", merged)
+	}
+	if !strings.Contains(stderr, "café: left=1 right=2") {
+		t.Errorf("report missing conflict on key café, got: %s", stderr)
+	}
+}
+
+func TestLargeIntegerPrecisionPreserved(t *testing.T) {
+	code, out, _ := runCLI(t, `{"id": 9007199254740993}`, `{"other": 1}`)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	if !strings.Contains(strings.TrimSpace(out), `"id":9007199254740993`) {
+		t.Errorf("merged = %s, want id 9007199254740993 preserved exactly", out)
+	}
+}
+
+func TestNumericFormsCompareEqual(t *testing.T) {
+	_, _, stderr := runCLI(t, `{"n": 1}`, `{"n": 1.0}`, "--report")
+	if !strings.Contains(stderr, "conflicts: 0") {
+		t.Errorf("1 and 1.0 must not conflict, got: %s", stderr)
+	}
+}
+
+func TestTrailingDataRejected(t *testing.T) {
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	badPath := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badPath, []byte(`{"a": 1} trailing`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	code := run([]string{"--left", leftPath, "--right", badPath, "--output", "-"}, &out, &errOut)
+	if code != exitError {
+		t.Errorf("exit code = %d, want %d", code, exitError)
+	}
+	if !strings.Contains(errOut.String(), "trailing data") {
+		t.Errorf("stderr missing trailing data error, got: %s", errOut.String())
+	}
+}
+
+func TestOutputSameAsInputRefused(t *testing.T) {
+	dir := t.TempDir()
+	docPath := filepath.Join(dir, "doc.json")
+	otherPath := filepath.Join(dir, "other.json")
+	if err := os.WriteFile(docPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(docPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	code := run([]string{"--left", docPath, "--right", otherPath, "--output", docPath}, &out, &errOut)
+	if code != exitUsage {
+		t.Errorf("exit code = %d, want %d", code, exitUsage)
+	}
+	after, err := os.ReadFile(docPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Errorf("input file was modified: before=%s after=%s", before, after)
+	}
+}
+
+func TestOutputReplacedAtomically(t *testing.T) {
+	dir := t.TempDir()
+	leftPath := filepath.Join(dir, "left.json")
+	rightPath := filepath.Join(dir, "right.json")
+	outPath := filepath.Join(dir, "merged.json")
+	if err := os.WriteFile(leftPath, []byte(`{"a": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightPath, []byte(`{"b": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outPath, []byte("stale contents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var errOut strings.Builder
+	if code := run([]string{"--left", leftPath, "--right", rightPath, "--output", outPath}, &strings.Builder{}, &errOut); code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"a":1,"b":2}`; strings.TrimSpace(string(data)) != want {
+		t.Errorf("merged file = %s, want %s", strings.TrimSpace(string(data)), want)
+	}
+	info, err := os.Stat(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("output file mode = %o, want 600", perm)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		t.Errorf("temporary files left behind: %d entries, want 3", len(entries))
 	}
 }
 
